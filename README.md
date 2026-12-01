@@ -147,13 +147,13 @@ export OCLC_AUTHORIZATION OCLC_PASSWORD
 .venv/bin/streamlit run app.py
 ```
 
-**Streamlit Community Cloud:** open the app's dashboard, then **⋮ → Settings → Secrets**. Paste the lines from `.streamlit/secrets.toml.example` with the real values, and save. Do this separately for the testing and official apps. The app restarts with the new values.
+**Streamlit Community Cloud:** open the app's dashboard, then **⋮ → Settings → Secrets**. Paste the lines from `.streamlit/secrets.toml.example` with the real values, and save. The app restarts with the new values. The official app is the only deployment that should hold the OCLC credentials; don't set up other deployments with them.
 
 Never commit `.streamlit/secrets.toml`, put the values in code, or paste them into issues, chats, or screenshots. If they are exposed, ask OCLC to reset the password.
 
 ### Checklist: first test of the real OCLC connection
 
-Do this on the **testing** app or locally, never first on the official app.
+Do this right after adding the credentials to the official app, before telling staff that WorldCat searching is available. (Alternatively, run the app locally with the credentials first; see *Running locally* below.)
 
 1. Configure the credentials as described above. Choose **OCLC WorldCat**. The "not configured" message should disappear, and the caption should show the Harvard symbols.
 2. Upload a small list (5–10 rows) that includes:
@@ -167,7 +167,7 @@ Do this on the **testing** app or locally, never first on the official app.
    - the holding institutions in the notes, against what you see in Record Manager or Connexion
 5. Confirm that **948 holdings actually arrive**. If every found book shows "WorldCat returned no holdings (MARC 948)", element set `FA` is not being honored for this account. Contact OCLC.
 6. Check Harvard's symbols in the notes of your known Harvard books. Add any other Harvard symbols to `OCLC_HARVARD_SYMBOLS`.
-7. Check the widely held book: expect *Shared holdings*, or *Manual Review* with a "too large" note.
+7. Check the widely held book: expect *Shared holdings*, or *Manual review* with a "too large" note.
 8. Check the diacritics in titles. Garbled titles suggest a character-set problem.
 9. Search **Both** on the same list, and confirm that the NLI columns match an NLI-only run.
 
@@ -175,12 +175,12 @@ Do this on the **testing** app or locally, never first on the official app.
 
 - **Tests:** `.venv/bin/pip install -r requirements-dev.txt`, then `.venv/bin/python -m pytest`. Tests run offline, and WorldCat is tested with mock MARC records and a fake `yaz-client`. Add `NLI_LIVE_TESTS=1` to also query NLI. There is no automated live WorldCat test.
 - **Hosting:** Streamlit Community Cloud, with YAZ installed via `packages.txt`.
-  - **Official:** [librarysearch.streamlit.app](https://librarysearch.streamlit.app), deployed from [hljd/library-catalog-isbn-search](https://github.com/hljd/library-catalog-isbn-search). This is the link to give library staff.
-  - **Testing:** [nlisearchtest.streamlit.app](https://nlisearchtest.streamlit.app). Try changes here before they reach the official app.
+  - **Official:** [librarysearch.streamlit.app](https://librarysearch.streamlit.app), deployed from [hljd/library-catalog-isbn-search](https://github.com/hljd/library-catalog-isbn-search). This is the link to give library staff, and the only deployment with the OCLC credentials.
+  - Check changes locally (see below) before pushing to `hljd`, since every push updates the official app.
 - **Running locally** (for development; needs YAZ: `brew install yaz` or `sudo port install yaz`):
   ```bash
-  git clone https://github.com/hljd/nli-isbn-search.git
-  cd nli-isbn-search
+  git clone https://github.com/hljd/library-catalog-isbn-search.git
+  cd library-catalog-isbn-search
   python3 -m venv .venv
   .venv/bin/pip install -r requirements.txt
   .venv/bin/streamlit run app.py
