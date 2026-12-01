@@ -31,7 +31,7 @@ Only the new columns are colored, each catalog's by its own result. Your origina
 
 ## Opening the app
 
-Go to **[nlisearch.streamlit.app](https://nlisearch.streamlit.app)** in any web browser.
+Go to **[librarysearch.streamlit.app](https://librarysearch.streamlit.app)** in any web browser.
 
 If the page says the app has gone to sleep, click the button to wake it up and wait a minute for it to start.
 
@@ -175,7 +175,7 @@ Do this on the **testing** app or locally, never first on the official app.
 
 - **Tests:** `.venv/bin/pip install -r requirements-dev.txt`, then `.venv/bin/python -m pytest`. Tests run offline, and WorldCat is tested with mock MARC records and a fake `yaz-client`. Add `NLI_LIVE_TESTS=1` to also query NLI. There is no automated live WorldCat test.
 - **Hosting:** Streamlit Community Cloud, with YAZ installed via `packages.txt`.
-  - **Official:** [nlisearch.streamlit.app](https://nlisearch.streamlit.app), deployed from [hljd/nli-isbn-search](https://github.com/hljd/nli-isbn-search). This is the link to give library staff.
+  - **Official:** [librarysearch.streamlit.app](https://librarysearch.streamlit.app), deployed from [hljd/library-catalog-isbn-search](https://github.com/hljd/library-catalog-isbn-search). This is the link to give library staff.
   - **Testing:** [nlisearchtest.streamlit.app](https://nlisearchtest.streamlit.app). Try changes here before they reach the official app.
 - **Running locally** (for development; needs YAZ: `brew install yaz` or `sudo port install yaz`):
   ```bash
