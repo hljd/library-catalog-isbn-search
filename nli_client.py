@@ -54,7 +54,7 @@ MAX_RECORDS = 20          # more hits than this for one ISBN => Manual Review
 
 RECORD_URL = "https://www.nli.org.il/en/books/NNL_ALEPH{}/NLI"
 
-YES, NO, REVIEW = "Yes", "No", "Manual Review"
+YES, NO, REVIEW = "Yes", "No", "Manual review"
 
 # Where yaz-client is commonly installed, checked after $NLI_YAZ_CLIENT and PATH.
 YAZ_CANDIDATES = (
@@ -117,8 +117,17 @@ class MarcRecord:
         return [subs for t, subs in self.fields if t == tag and not isinstance(subs, str)]
 
 
-def parse_marc(data):
-    """Parse concatenated ISO 2709 records. Raises ValueError if malformed."""
+def _decode_utf8(raw, leader):
+    return raw.decode("utf-8", "replace")
+
+
+def parse_marc(data, decode=None):
+    """Parse concatenated ISO 2709 records. Raises ValueError if malformed.
+
+    `decode(raw_bytes, leader)` turns field data into text; the default reads
+    UTF-8 (what NLI sends). Other catalogs may pass a MARC-8-aware decoder.
+    """
+    decode = decode or _decode_utf8
     records, pos = [], 0
     while pos < len(data):
         if data[pos:pos + 1] in (b"\n", b"\r", b" "):
@@ -142,12 +151,12 @@ def parse_marc(data):
             tag, size, start = entry[:3], int(entry[3:7]), int(entry[7:12])
             raw = record[base + start:base + start + size].rstrip(b"\x1e")
             if tag < "010":
-                fields.append((tag, raw.decode("utf-8", "replace").strip()))
+                fields.append((tag, decode(raw, leader).strip()))
             else:
                 subs = []
                 for chunk in raw[2:].split(b"\x1f")[1:]:
                     if chunk:
-                        subs.append((chr(chunk[0]), chunk[1:].decode("utf-8", "replace").strip()))
+                        subs.append((chr(chunk[0]), decode(chunk[1:], leader).strip()))
                 fields.append((tag, subs))
         records.append(MarcRecord(leader, fields))
         pos += length
@@ -240,6 +249,8 @@ def classify(isbn, records):
 class YazSession:
     """One yaz-client process holding one Z39.50 connection."""
 
+    LABEL = "NLI"  # catalog name used in staff-facing messages
+
     def __init__(self, executable, connect_timeout=CONNECT_TIMEOUT, command_timeout=COMMAND_TIMEOUT):
         self.executable = executable
         self.connect_timeout = connect_timeout
@@ -250,12 +261,15 @@ class YazSession:
         self.sequence = 0
 
     # -- process management ------------------------------------------------
+    def _environment(self):
+        return None  # inherit this process's environment
+
     def open(self):
-        self.workdir = tempfile.mkdtemp(prefix="nli-yaz-")
+        self.workdir = tempfile.mkdtemp(prefix=f"{self.LABEL.lower()}-yaz-")
         self.dump_path = os.path.join(self.workdir, "records.mrc")
         try:
             self.proc = subprocess.Popen(
-                [self.executable], cwd=self.workdir,
+                [self.executable], cwd=self.workdir, env=self._environment(),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
         except OSError as exc:
@@ -263,17 +277,21 @@ class YazSession:
             raise SearchError(f"Could not start yaz-client ({exc.strerror}).", retryable=False) from None
         threading.Thread(target=self._read_output, args=(self.proc.stdout, self.lines), daemon=True).start()
         try:
-            self.command(f"authentication {USERNAME}/{PASSWORD}", 5)
-            lines = self.command(f"open {HOST}:{PORT}/{DATABASE}", self.connect_timeout)
-            if not any("Connection accepted" in line for line in lines):
-                detail = next((line for line in lines if line and not line.startswith("Connecting")), "no response")
-                raise SearchError(f"Could not connect to the NLI catalog ({detail}).")
-            self.command("format usmarc", 5)
-            # Relative path: yaz-client runs inside our private temp folder.
-            self.command("set_marcdump records.mrc", 5)
+            self._configure()
         except BaseException:
             self.close()
             raise
+
+    def _configure(self):
+        """Log in, connect and choose the record format (NLI settings)."""
+        self.command(f"authentication {USERNAME}/{PASSWORD}", 5)
+        lines = self.command(f"open {HOST}:{PORT}/{DATABASE}", self.connect_timeout)
+        if not any("Connection accepted" in line for line in lines):
+            detail = next((line for line in lines if line and not line.startswith("Connecting")), "no response")
+            raise SearchError(f"Could not connect to the NLI catalog ({detail}).")
+        self.command("format usmarc", 5)
+        # Relative path: yaz-client runs inside our private temp folder.
+        self.command("set_marcdump records.mrc", 5)
 
     @staticmethod
     def _read_output(stream, lines):
@@ -314,17 +332,17 @@ class YazSession:
     def command(self, text, timeout=None):
         """Run one yaz-client command; return its output lines."""
         if self.proc is None or self.proc.poll() is not None:
-            raise SearchError("The connection to the NLI catalog was lost.")
+            raise SearchError(f"The connection to the {self.LABEL} catalog was lost.")
         self.sequence += 1
         marker = f"zzend{self.sequence}"
         try:
             self.proc.stdin.write(f"{text}\n{marker}\n".encode("utf-8"))
             self.proc.stdin.flush()
         except (OSError, ValueError):
-            raise SearchError("The connection to the NLI catalog was lost.") from None
+            raise SearchError(f"The connection to the {self.LABEL} catalog was lost.") from None
         deadline = time.monotonic() + (timeout or self.command_timeout)
         output = []
-        timeout_error = SearchError("Connection timeout: the NLI catalog did not respond in time.")
+        timeout_error = SearchError(f"Connection timeout: the {self.LABEL} catalog did not respond in time.")
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -345,12 +363,12 @@ class YazSession:
         """Return the hit count for an ISBN search."""
         lines = self.command(f"find @attr {ISBN_ATTRIBUTE} {isbn}")
         if any("Not connected" in line for line in lines):
-            raise SearchError("The connection to the NLI catalog was lost.")
+            raise SearchError(f"The connection to the {self.LABEL} catalog was lost.")
         hits = next((re.search(r"Number of hits: (\d+)", line) for line in lines
                      if "Number of hits:" in line), None)
         if not any("Search was a success" in line for line in lines) or hits is None:
             detail = next((line for line in lines if "iagnostic" in line or "failure" in line), "")
-            raise SearchError("NLI search did not complete" + (f" ({detail})" if detail else "") + ".")
+            raise SearchError(f"{self.LABEL} search did not complete" + (f" ({detail})" if detail else "") + ".")
         return int(hits.group(1))
 
     def fetch(self, count):

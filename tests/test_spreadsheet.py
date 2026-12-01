@@ -123,10 +123,13 @@ def test_notes_and_links():
 def test_colors():
     out, *_ = run(build_workbook())
     ws = out["Books"]
-    colors = {ws.cell(r, 1).value: ws.cell(r, 5).fill.fgColor.rgb for r in range(3, 3 + len(ROWS))}
-    assert colors[YES].endswith("DDF1D8")
-    assert colors[NO].endswith("F7D9D9")
-    assert colors[REVIEW].endswith("FFF0BD")
+    for col in (1, 2):  # only the new NLI columns are colored
+        colors = {ws.cell(r, 1).value: ws.cell(r, col).fill.fgColor.rgb for r in range(3, 3 + len(ROWS))}
+        assert colors[YES].endswith("DDF1D8")
+        assert colors[NO].endswith("F7D9D9")
+        assert colors[REVIEW].endswith("FFF0BD")
+    # The uploaded data keeps its own (absent) fill.
+    assert all(ws.cell(r, c).fill.fill_type is None for r in range(3, 3 + len(ROWS)) for c in (3, 4, 5))
 
 
 def test_failed_search_is_never_no():

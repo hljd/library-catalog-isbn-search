@@ -8,7 +8,7 @@ import csv
 import io
 from collections import Counter
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 
@@ -18,6 +18,7 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.worksheet.cell_range import MultiCellRange
 
 from isbn_utils import isbn13, split_isbns
+import worldcat_z3950 as wc
 from nli_client import NO, REVIEW, YES, SearchResult
 
 OUTPUT_HEADERS = ("NLI Match", "NLI Notes")
@@ -25,6 +26,12 @@ FILLS = {
     YES: PatternFill("solid", fgColor="DDF1D8"),     # green
     NO: PatternFill("solid", fgColor="F7D9D9"),      # red
     REVIEW: PatternFill("solid", fgColor="FFF0BD"),  # yellow
+}
+WORLDCAT_HEADERS = ("WorldCat Status", "WorldCat Notes")
+WORLDCAT_FILLS = {
+    wc.HARVARD_ONLY: FILLS[YES],   # green: only Harvard reports a holding
+    wc.SHARED: FILLS[NO],          # red: other holders reported
+    wc.REVIEW: FILLS[REVIEW],      # yellow: check by hand
 }
 THIN = Side(style="thin", color="FF000000")
 ALL_BORDERS = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
@@ -171,11 +178,18 @@ def plan_rows(sheet, rows, isbn_col):
     return plans, list(unique)
 
 
+def _nli_unsearched(reason):
+    return SearchResult(REVIEW, reason=reason, failed=True)
+
+
 def run_searches(keys, search, cache=None, progress=None,
-                 max_consecutive_failures=MAX_CONSECUTIVE_FAILURES):
+                 max_consecutive_failures=MAX_CONSECUTIVE_FAILURES,
+                 catalog="the NLI catalog", unsearched=_nli_unsearched):
     """Search each unique ISBN key; return {key: SearchResult}.
 
-    `search(isbn)` must return a SearchResult (NliClient.search_isbn).
+    `search(isbn)` must return a result with `.failed` (NliClient.search_isbn
+    or WorldCatClient.search_isbn); `unsearched(reason)` builds the result
+    for keys skipped after the batch stops.
     `cache` (a dict) holds completed results from earlier runs in this
     session; failed searches are never cached, so they are retried next time.
     If several searches in a row fail, the catalog is probably unreachable:
@@ -188,7 +202,7 @@ def run_searches(keys, search, cache=None, progress=None,
     for index, key in enumerate(keys):
         cached = True  # no new search was made for this key
         if stopped:
-            results[key] = SearchResult(REVIEW, reason="Not searched: " + stopped, failed=True)
+            results[key] = unsearched("Not searched: " + stopped)
         elif key in cache:
             results[key] = cache[key]
         else:
@@ -198,7 +212,7 @@ def run_searches(keys, search, cache=None, progress=None,
             if result.failed:
                 failures += 1
                 if failures >= max_consecutive_failures:
-                    stopped = (f"the NLI catalog could not be reached after {failures} "
+                    stopped = (f"{catalog} could not be reached after {failures} "
                                "consecutive failed searches")
             else:
                 failures = 0
@@ -308,39 +322,76 @@ def set_hyperlink(cell, url):
     cell.font = font
 
 
-def render_workbook(workbook, sheet_name, row_results, header_row=1):
-    """Add NLI Match and NLI Notes as columns A and B; return (xlsx bytes, counts)."""
+@dataclass
+class ColumnGroup:
+    """One catalog's output columns and its per-row results."""
+    headers: tuple
+    widths: tuple
+    results: dict          # {row: result with .status, .url}
+    values: object         # result -> list of cell values (one per header)
+    fills: dict            # status -> PatternFill
+    link_column: int       # index of the column that gets result.url
+    wrap_columns: tuple = field(default=())
+
+
+def nli_group(row_results):
+    return ColumnGroup(OUTPUT_HEADERS, (15, 30), row_results,
+                       lambda r: [r.status, r.notes], FILLS, link_column=1, wrap_columns=(1,))
+
+
+def worldcat_group(row_results):
+    return ColumnGroup(WORLDCAT_HEADERS, (20, 40), row_results,
+                       lambda r: [r.status, r.notes], WORLDCAT_FILLS,
+                       link_column=1, wrap_columns=(0, 1))
+
+
+def render_groups(workbook, sheet_name, groups, header_row=1):
+    """Insert each group's columns at the left (in order); return (xlsx bytes, [counts]).
+
+    Each group colors only its own columns by its status; the uploaded
+    data keeps its original formatting (apart from borders).
+    """
     sheet = workbook[sheet_name]
     original_max_col = sheet.max_column
-    count = len(OUTPUT_HEADERS)
+    count = sum(len(g.headers) for g in groups)
     insert_output_columns(sheet, count)
     last_col = original_max_col + count
     header_style = sheet.cell(header_row, count + 1)._style
-    for col, title in enumerate(OUTPUT_HEADERS, 1):
-        cell = sheet.cell(header_row, col, title)
-        cell._style = copy(header_style)
-    sheet.column_dimensions["A"].width = 15
-    # Excel widths are in characters (~7 px each at the default font).
-    # NLI Notes wrap, so longer titles and reasons take several lines.
-    sheet.column_dimensions["B"].width = 30
-    counts = Counter()
-    for row, result in row_results.items():
-        counts[result.status] += 1
-        sheet.cell(row, 1, result.status)
-        notes = sheet.cell(row, 2, result.notes or None)
-        if result.notes:
-            notes.data_type = "s"
-        alignment = copy(notes.alignment)
-        alignment.wrap_text, alignment.vertical = True, "top"
-        notes.alignment = alignment
-        if result.url:
-            set_hyperlink(notes, result.url)
-        for col in range(1, last_col + 1):
-            cell = sheet.cell(row, col)
-            cell.fill = copy(FILLS[result.status])
-            cell.border = copy(ALL_BORDERS)
-    for col in range(1, last_col + 1):
-        sheet.cell(header_row, col).border = copy(ALL_BORDERS)
+    starts, col = [], 1
+    for group in groups:
+        starts.append(col)
+        for title, width in zip(group.headers, group.widths):
+            cell = sheet.cell(header_row, col, title)
+            cell._style = copy(header_style)
+            # Excel widths are in characters (~7 px each at the default font).
+            # Notes wrap, so longer titles and reasons take several lines.
+            sheet.column_dimensions[get_column_letter(col)].width = width
+            col += 1
+    all_counts, rows = [], set()
+    for group, start in zip(groups, starts):
+        counts = Counter()
+        span = range(start, start + len(group.headers))
+        for row, result in group.results.items():
+            rows.add(row)
+            counts[result.status] += 1
+            for offset, value in enumerate(group.values(result)):
+                cell = sheet.cell(row, start + offset, None if value in ("", None) else value)
+                if isinstance(value, str) and value:
+                    cell.data_type = "s"
+                if offset in group.wrap_columns:
+                    alignment = copy(cell.alignment)
+                    alignment.wrap_text, alignment.vertical = True, "top"
+                    cell.alignment = alignment
+            if result.url:
+                set_hyperlink(sheet.cell(row, start + group.link_column), result.url)
+            for c in span:
+                sheet.cell(row, c).fill = copy(group.fills[result.status])
+        all_counts.append(counts)
+    for row in rows:
+        for c in range(1, last_col + 1):
+            sheet.cell(row, c).border = copy(ALL_BORDERS)
+    for c in range(1, last_col + 1):
+        sheet.cell(header_row, c).border = copy(ALL_BORDERS)
     for row in sheet.iter_rows(min_row=1, max_row=sheet.max_row, max_col=last_col):
         for cell in row:
             alignment = copy(cell.alignment)
@@ -348,7 +399,13 @@ def render_workbook(workbook, sheet_name, row_results, header_row=1):
             cell.alignment = alignment
     buffer = io.BytesIO()
     workbook.save(buffer)
-    return buffer.getvalue(), counts
+    return buffer.getvalue(), all_counts
+
+
+def render_workbook(workbook, sheet_name, row_results, header_row=1):
+    """Add NLI Match and NLI Notes as columns A and B; return (xlsx bytes, counts)."""
+    output, (counts,) = render_groups(workbook, sheet_name, [nli_group(row_results)], header_row)
+    return output, counts
 
 
 def process_sheet(sheet, rows, isbn_col, search, cache=None, progress=None):
@@ -356,3 +413,15 @@ def process_sheet(sheet, rows, isbn_col, search, cache=None, progress=None):
     plans, keys = plan_rows(sheet, rows, isbn_col)
     results, stopped = run_searches(keys, search, cache, progress)
     return {row: combine_row(plan, results) for row, plan in plans.items()}, stopped
+
+
+def _worldcat_unsearched(reason):
+    return wc.blocked(reason, failed=True)
+
+
+def process_worldcat_sheet(sheet, rows, isbn_col, search, harvard_symbols, cache=None, progress=None):
+    """WorldCat counterpart of process_sheet. Returns (row_results, stopped)."""
+    plans, keys = plan_rows(sheet, rows, isbn_col)
+    results, stopped = run_searches(keys, search, cache, progress, catalog="WorldCat",
+                                    unsearched=_worldcat_unsearched)
+    return {row: wc.combine_row(plan, results, harvard_symbols) for row, plan in plans.items()}, stopped

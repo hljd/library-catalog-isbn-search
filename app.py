@@ -1,4 +1,5 @@
-"""NLI ISBN Checker: is a book also held by the National Library of Israel?
+"""Library Catalog ISBN Search: is a book held by the National Library of
+Israel, and is Harvard the only WorldCat holder of its record?
 """
 
 import hashlib
@@ -10,10 +11,11 @@ from pathlib import Path
 import streamlit as st
 from openpyxl.utils import get_column_letter
 
+import worldcat_z3950 as wc
 from nli_client import NO, REVIEW, YES, NliClient, YazNotFoundError, find_yaz_client
 from spreadsheet_processor import (
-    ImportErrorMessage, column_options, data_rows, has_formulas, plan_rows,
-    process_sheet, read_input, render_workbook,
+    ImportErrorMessage, column_options, data_rows, has_formulas, nli_group, plan_rows,
+    process_sheet, process_worldcat_sheet, read_input, render_groups, worldcat_group,
 )
 
 logging.basicConfig(
@@ -33,11 +35,34 @@ def format_duration(seconds):
     return f"{secs}s"
 
 
-st.set_page_config(page_title="NLI ISBN Search", layout="centered")
-st.title("National Library of Israel ISBN Search")
-st.write("Upload a book list, select its ISBN column, and download a copy showing which "
-         "books are held by the National Library of Israel.")
-st.caption("Green: yes, NLI has it · Red: no match found · Yellow: manual review needed")
+CATALOGS = {
+    "National Library of Israel (NLI)": ("NLI",),
+    "OCLC WorldCat": ("WorldCat",),
+    "Both": ("NLI", "WorldCat"),
+}
+BUTTON_LABELS = {("NLI",): "Search NLI", ("WorldCat",): "Search WorldCat",
+                 ("NLI", "WorldCat"): "Search NLI and WorldCat"}
+FILE_PREFIXES = {("NLI",): "NLI_Checked", ("WorldCat",): "WorldCat_Checked",
+                 ("NLI", "WorldCat"): "Catalogs_Checked"}
+
+def title_case(status):
+    """On screen, statuses read as titles ("Harvard Only"); the spreadsheet
+    keeps the stored wording ("Harvard only")."""
+    return status.title()
+
+
+st.set_page_config(page_title="Library Catalog ISBN Search", layout="centered")
+st.title("Library Catalog ISBN Search")
+st.write("Upload a book list, select its ISBN column, and download a copy showing which books are "
+         "held by the National Library of Israel and/or whether Harvard is the only library "
+         "reporting a holding on the matching OCLC WorldCat record.")
+
+choice = st.radio("Catalogs to search", list(CATALOGS), index=0, horizontal=True)
+catalogs = CATALOGS[choice]
+if "NLI" in catalogs:
+    st.caption("NLI: green = yes, NLI has it · red = no match found · yellow = manual review needed")
+if "WorldCat" in catalogs:
+    st.caption("WorldCat: green = Harvard Only · red = Shared Holdings · yellow = Manual Review")
 
 try:
     yaz_path = find_yaz_client()
@@ -45,9 +70,28 @@ except YazNotFoundError as exc:
     st.error(f"This computer is missing a required tool. {exc}")
     st.stop()
 
+worldcat_config, worldcat_problem = None, None
+try:
+    worldcat_config = wc.load_config(st.secrets)
+except wc.NotConfigured as exc:
+    worldcat_problem = str(exc)
+except Exception:
+    logging.exception("Reading WorldCat settings failed")
+    worldcat_problem = "WorldCat searching has not been configured yet."
+if "WorldCat" in catalogs:
+    if worldcat_config is None:
+        st.info(f"{worldcat_problem} NLI searching is still available; ask the app's maintainer "
+                "to add the OCLC settings.")
+    else:
+        st.caption("WorldCat results combine the holdings of every record that lists the book's ISBN; "
+                   "other editions of the work are not checked. Harvard symbols: "
+                   f"{', '.join(worldcat_config.harvard_symbols)}.")
+
 # Completed searches are remembered for this browser session, so re-running
 # after an interruption does not search the same ISBNs again.
 cache = st.session_state.setdefault("isbn_cache", {})
+worldcat_cache = (st.session_state.setdefault("worldcat_cache", {})
+                  .setdefault(worldcat_config.harvard_symbols, {}) if worldcat_config else {})
 
 # ---------------------------------------------------------------------------
 uploaded = st.file_uploader("Book spreadsheet (.xlsx or .csv)", type=["xlsx", "csv"])
@@ -112,88 +156,135 @@ isbn_col = options[isbn_label]
 rows = data_rows(sheet, header_row)
 plans, unique_isbns = plan_rows(sheet, rows, isbn_col)
 st.write(f"{len(rows)} nonempty book {'row' if len(rows) == 1 else 'rows'} found.")
-already = sum(1 for key in unique_isbns if key in cache)
-if already:
-    st.caption(f"{already} of these ISBNs were already searched in this session and will not be searched again.")
+caches = {"NLI": cache, "WorldCat": worldcat_cache}
+for name in catalogs:
+    already = sum(1 for key in unique_isbns if key in caches[name])
+    if already:
+        st.caption(f"{already} of these ISBNs were already searched in {name} in this session and "
+                   "will not be searched again.")
+inserted = 2 * len(catalogs)  # two columns per catalog
 if has_formulas(sheet):
-    st.warning("This worksheet contains Excel formulas. Two columns are inserted at the left, and "
+    st.warning(f"This worksheet contains Excel formulas. {inserted} columns are inserted at the left, and "
                "formulas are not rewritten, so cell references in them may point to the wrong column "
                "in the downloaded copy. Consider uploading a copy with values only.")
 
-signature = (file_hash, encoding, delimiter, sheet_name, header_row, isbn_col)
+symbols = worldcat_config.harvard_symbols if worldcat_config else None
+signature = (file_hash, encoding, delimiter, sheet_name, header_row, isbn_col, catalogs, symbols)
 if st.session_state.get("result_signature") != signature:
     st.session_state.pop("completed", None)
 
 # ---------------------------------------------------------------------------
-if st.button("Search NLI", type="primary", disabled=not rows):
+button = BUTTON_LABELS[catalogs]
+ready = bool(rows) and ("WorldCat" not in catalogs or worldcat_config is not None)
+if st.button(button, type="primary", disabled=not ready):
     st.session_state.pop("completed", None)
     bar = st.progress(0.0)
-    count_text, timer_text, status_text = st.empty(), st.empty(), st.empty()
+    phase_text, count_text, timer_text, status_text = st.empty(), st.empty(), st.empty(), st.empty()
     started = time.perf_counter()
-    durations, last = [], [time.perf_counter()]
-    to_search = sum(1 for key in unique_isbns if key not in cache)  # new searches needed
 
-    def on_progress(done, total, cached):
-        now = time.perf_counter()
-        if not cached:
-            durations.append(now - last[0])
-        last[0] = now
-        bar.progress(done / total if total else 1.0)
-        count_text.write(f"Completed {done} of {total} ISBN searches.")
-        remaining_new = max(0, to_search - len(durations))
-        estimate = ""
-        if remaining_new and len(durations) >= 3:
-            average = sum(durations) / len(durations)
-            estimate = f" · About {format_duration(average * remaining_new)} remaining"
-        timer_text.caption(f"Elapsed: {format_duration(now - started)}{estimate}")
-        status_text.empty()
+    def make_progress(to_search):
+        durations, last = [], [time.perf_counter()]
+
+        def on_progress(done, total, cached):
+            now = time.perf_counter()
+            if not cached:
+                durations.append(now - last[0])
+            last[0] = now
+            bar.progress(done / total if total else 1.0)
+            count_text.write(f"Completed {done} of {total} ISBN searches.")
+            remaining_new = max(0, to_search - len(durations))
+            estimate = ""
+            if remaining_new and len(durations) >= 3:
+                average = sum(durations) / len(durations)
+                estimate = f" · About {format_duration(average * remaining_new)} remaining"
+            timer_text.caption(f"Elapsed: {format_duration(now - started)}{estimate}")
+            status_text.empty()
+        return on_progress
 
     def on_status(message):
         status_text.info(message)
 
-    timer_text.caption("Connecting to the NLI catalog…")
+    groups, stopped, preview_columns = [], [], {}
     try:
-        with NliClient(yaz_path, status_callback=on_status) as client:
-            row_results, stopped = process_sheet(sheet, rows, isbn_col, client.search_isbn,
-                                                 cache=cache, progress=on_progress)
+        for step, name in enumerate(catalogs, 1):
+            if len(catalogs) > 1:
+                phase_text.write(f"**Step {step} of {len(catalogs)}: {name}**")
+            bar.progress(0.0)
+            to_search = sum(1 for key in unique_isbns if key not in caches[name])
+            if name == "NLI":
+                timer_text.caption("Connecting to the NLI catalog…")
+                with NliClient(yaz_path, status_callback=on_status) as client:
+                    row_results, halted = process_sheet(sheet, rows, isbn_col, client.search_isbn,
+                                                        cache=cache, progress=make_progress(to_search))
+                groups.append(nli_group(row_results))
+                preview_columns["NLI"] = {row: {"NLI Match": title_case(r.status), "NLI Notes": r.notes}
+                                          for row, r in row_results.items()}
+            else:
+                timer_text.caption("Connecting to WorldCat…")
+                with wc.WorldCatClient(worldcat_config, yaz_path, status_callback=on_status) as client:
+                    row_results, halted = process_worldcat_sheet(
+                        sheet, rows, isbn_col, client.search_isbn, worldcat_config.harvard_symbols,
+                        cache=worldcat_cache, progress=make_progress(to_search))
+                groups.append(worldcat_group(row_results))
+                preview_columns["WorldCat"] = {
+                    row: {"WorldCat Status": title_case(r.status), "WorldCat Notes": r.notes}
+                    for row, r in row_results.items()}
+            if halted:
+                stopped.append(halted)
     except Exception:
         logging.exception("Search run failed")
-        st.error("The search stopped because of an unexpected error. ISBNs already searched are "
-                 "remembered; click Search NLI to continue.")
+        st.error(f"The search stopped because of an unexpected error. ISBNs already searched are "
+                 f"remembered; click {button} to continue.")
         st.stop()
     elapsed = time.perf_counter() - started
-    for placeholder in (count_text, timer_text, status_text):
+    for placeholder in (phase_text, count_text, timer_text, status_text):
         placeholder.empty()
     bar.empty()
     try:
-        output, counts = render_workbook(workbook, sheet_name, row_results, header_row)
+        output, all_counts = render_groups(workbook, sheet_name, groups, header_row)
     except Exception:
         logging.exception("Export failed")
         st.error("The searches finished, but the Excel file could not be created.")
         st.stop()
+    counts = dict(zip(catalogs, all_counts))
     preview = [{"Excel row": row, "ISBN (original)": "" if plans[row].raw is None else str(plans[row].raw),
-                "NLI Match": result.status, "NLI Notes": result.notes}
-               for row, result in row_results.items()]
+                **{k: v for name in catalogs for k, v in preview_columns[name][row].items()}}
+               for row in sorted(plans)]
     st.session_state["result_signature"] = signature
-    st.session_state["completed"] = dict(output=output, counts=counts, preview=preview,
-                                         stopped=stopped, elapsed=elapsed)
+    st.session_state["completed"] = dict(output=output, counts=counts, preview=preview, stopped=stopped,
+                                         elapsed=elapsed, catalogs=catalogs, total=len(plans))
 
 # ---------------------------------------------------------------------------
 completed = st.session_state.get("completed")
 if completed:
-    if completed["stopped"]:
-        st.warning(f"The search was stopped early because {completed['stopped']}. The rows that were "
-                   "not searched are marked Manual Review. Check your internet connection and click "
-                   "Search NLI again; completed searches will not be repeated.")
+    for reason in completed["stopped"]:
+        st.warning(f"The search was stopped early because {reason}. The rows that were not searched "
+                   "are marked for review. Check your internet connection and click "
+                   f"{BUTTON_LABELS[completed['catalogs']]} again; completed searches will not be repeated.")
     st.info(f"Search finished in {format_duration(completed['elapsed'])}.")
-    counts = completed["counts"]
-    total = sum(counts.values())
-    for column, (label, key) in zip(st.columns(3), [("Yes", YES), ("No", NO), ("Manual Review", REVIEW)]):
-        column.metric(label, counts.get(key, 0))
-        if total:
-            column.caption(f"{counts.get(key, 0) / total:.0%}")
+    if "NLI" in completed["counts"]:
+        if len(completed["catalogs"]) > 1:
+            st.subheader("NLI results")
+        counts = completed["counts"]["NLI"]
+        total = sum(counts.values())
+        for column, (label, key) in zip(st.columns(3), [("Yes", YES), ("No", NO), ("Manual Review", REVIEW)]):
+            column.metric(label, counts.get(key, 0))
+            if total:
+                column.caption(f"{counts.get(key, 0) / total:.0%}")
+    if "WorldCat" in completed["counts"]:
+        st.subheader("WorldCat holdings summary")
+        total = completed["total"]
+        groups = wc.summary_rows(completed["counts"]["WorldCat"], total)
+        st.write(f"**{total}** {'book' if total == 1 else 'books'} processed (every book row in the list; "
+                 "all percentages below use this number as the denominator).")
+        for column, (label, n, share) in zip(st.columns(len(groups)), groups):
+            column.metric(title_case(label), n)
+            column.caption(f"{share:.0%}")
+        st.caption("“Harvard Only” means no other institution reports a holding on any WorldCat record "
+                   "that lists the book's ISBN. Other editions of the work may be held elsewhere, and one "
+                   "holding does not mean only one physical copy exists.")
     st.dataframe(completed["preview"], hide_index=True)
     st.download_button("Download Excel file", data=completed["output"],
-                       file_name=f"NLI_Checked_{Path(uploaded.name).stem}.xlsx",
+                       file_name=f"{FILE_PREFIXES[completed['catalogs']]}_{Path(uploaded.name).stem}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        type="primary")

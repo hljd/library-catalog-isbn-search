@@ -37,3 +37,21 @@ def book(record_id, isbns, title="A book", holdings=True, extra=()):
     if holdings:
         fields.append(("852", ("8 ", [("b", "NLI"), ("c", "NLX_STACKS")])))
     return marc_record(fields)
+
+
+def worldcat_record(oclc, isbns, holdings=(), title="A book", extra=(), control="ocm{}"):
+    """A WorldCat-style record: 001 OCLC number, 020 $a, 245, one 948 per holding.
+
+    `holdings` items are (symbol, name) pairs; use None for a 948 without $c.
+    """
+    fields = [("001", control.format(oclc)), ("003", "OCoLC")]
+    fields += [("020", ("  ", [("a", isbn)])) for isbn in isbns]
+    fields.append(("245", ("10", [("a", title + " /"), ("c", "by Someone.")])))
+    fields += list(extra)
+    for holding in holdings:
+        if holding is None:
+            fields.append(("948", ("  ", [("a", "US"), ("d", "Unknown library")])))
+        else:
+            symbol, name = holding
+            fields.append(("948", ("  ", [("a", "US"), ("b", "MA"), ("c", symbol), ("d", name)])))
+    return marc_record(fields)
