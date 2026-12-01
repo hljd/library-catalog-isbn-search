@@ -10,7 +10,8 @@ How it works
 ------------
 * Connection: OCLC's Z39.50 Cataloging service (zcat.oclc.org:210, database
   OLUCWorldCat), logged in with an OCLC cataloging authorization and password
-  read from Streamlit secrets or environment variables (see `load_config`).
+  that staff type in for each search (see `login`). They are never read from
+  secrets, environment variables or files, and never stored.
 * The yaz-client driving code (one long-lived process per batch, command
   markers, timeouts) is reused from `nli_client.YazSession`.
 * Records are requested as USMARC with element set ``FA`` ("all holdings").
@@ -30,7 +31,7 @@ What a result means
 Holdings are pooled across every WorldCat record that lists the ISBN (and,
 for a cell with several ISBNs, across all of them). Three results:
 
-* Harvard only     -- every reported holder is a configured Harvard symbol.
+* Harvard only     -- every reported holder is one of HARVARD_SYMBOLS.
 * Shared holdings  -- Harvard and at least one other institution are reported.
 * Manual Review    -- anything else; the reason is given in the notes.
 
@@ -69,7 +70,10 @@ MAX_RECORDS = 10            # more hits than this => Manual Review
 OVERSIZE_BYTES = 99_000
 
 RECORD_URL = "https://search.worldcat.org/title/{}"
-DEFAULT_HARVARD_SYMBOLS = ("HUL",)
+
+# OCLC institution symbols that count as Harvard (not secret). Add Harvard's
+# other symbols here once the list is confirmed, e.g. ("HUL", "HLS").
+HARVARD_SYMBOLS = ("HUL",)
 
 # Classifications (labels appear in the exported spreadsheet).
 HARVARD_ONLY = "Harvard only"
@@ -91,18 +95,18 @@ MAX_TITLE_LENGTH = 150
 
 
 # --------------------------------------------------------------------------
-# Configuration (credentials are never logged, displayed or exported)
+# Login (credentials are never stored, logged, displayed or exported)
 # --------------------------------------------------------------------------
 
-class NotConfigured(Exception):
-    """WorldCat settings are missing or unusable. Messages are safe to show."""
+class LoginFormatError(ValueError):
+    """What was typed cannot be a valid login. Messages never include it."""
 
 
 @dataclass(frozen=True)
 class WorldCatConfig:
     authorization: str = field(repr=False)
     password: str = field(repr=False)
-    harvard_symbols: tuple = DEFAULT_HARVARD_SYMBOLS
+    harvard_symbols: tuple = HARVARD_SYMBOLS
 
     def __str__(self):  # never reveal credentials, even by accident
         return f"WorldCatConfig(harvard_symbols={self.harvard_symbols})"
@@ -110,44 +114,19 @@ class WorldCatConfig:
     __repr__ = __str__
 
 
-def parse_symbols(value):
-    """'HUL, HLS;HMS' -> ('HUL', 'HLS', 'HMS'). Empty -> default."""
-    if isinstance(value, (list, tuple)):
-        value = ",".join(str(v) for v in value)
-    symbols = tuple(dict.fromkeys(s.upper() for s in re.split(r"[\s,;]+", str(value or "")) if s))
-    return symbols or DEFAULT_HARVARD_SYMBOLS
+def login(authorization, password, harvard_symbols=HARVARD_SYMBOLS):
+    """Build the settings for one search from what staff typed.
 
-
-def load_config(secrets=None, environ=None):
-    """Read settings from Streamlit secrets (preferred) or the environment.
-
-    Keys: OCLC_AUTHORIZATION, OCLC_PASSWORD, and optionally
-    OCLC_HARVARD_SYMBOLS (default "HUL"). Raises NotConfigured with a
-    message that never includes the values themselves.
+    Only the format is checked here; OCLC checks the login itself when
+    WorldCatClient.connect() runs.
     """
-    environ = os.environ if environ is None else environ
-
-    def get(key):
-        value = None
-        if secrets is not None:
-            try:
-                value = secrets.get(key)
-            except Exception:  # no secrets file: fall back to the environment
-                value = None
-        if value in (None, ""):
-            value = environ.get(key)
-        return value
-
-    authorization = str(get("OCLC_AUTHORIZATION") or "").strip()
-    password = str(get("OCLC_PASSWORD") or "").strip()
+    authorization, password = (authorization or "").strip(), (password or "").strip()
     if not authorization or not password:
-        raise NotConfigured("WorldCat searching has not been configured yet "
-                            "(the OCLC authorization and password are not set).")
+        raise LoginFormatError("Enter both the OCLC authorization and the password.")
     if any(ch.isspace() for ch in authorization + password):
         # yaz-client separates the login fields with spaces.
-        raise NotConfigured("WorldCat searching is not configured correctly: the OCLC "
-                            "authorization or password contains a space.")
-    return WorldCatConfig(authorization, password, parse_symbols(get("OCLC_HARVARD_SYMBOLS")))
+        raise LoginFormatError("The authorization and password cannot contain spaces.")
+    return WorldCatConfig(authorization, password, tuple(harvard_symbols))
 
 
 # --------------------------------------------------------------------------
@@ -499,6 +478,18 @@ class WorldCatClient:
                     problems.append(problem)
             return hits, records, problems
         return self._attempt(action)
+
+    def connect(self):
+        """Log in now, before any searching, so a wrong login is caught at once.
+
+        Raises AuthenticationError if OCLC rejects the login, or SearchError
+        if WorldCat cannot be reached (after the usual retries).
+        """
+        try:
+            self._attempt(lambda session: None)
+        except AuthenticationError:
+            self.login_rejected = True
+            raise
 
     def search_isbn(self, isbn):
         """Search one validated ISBN. Never raises SearchError: failures

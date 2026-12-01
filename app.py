@@ -12,7 +12,7 @@ import streamlit as st
 from openpyxl.utils import get_column_letter
 
 import worldcat_z3950 as wc
-from nli_client import NO, REVIEW, YES, NliClient, YazNotFoundError, find_yaz_client
+from nli_client import NO, REVIEW, YES, NliClient, SearchError, YazNotFoundError, find_yaz_client
 from spreadsheet_processor import (
     ImportErrorMessage, column_options, data_rows, has_formulas, nli_group, plan_rows,
     process_sheet, process_worldcat_sheet, read_input, render_groups, worldcat_group,
@@ -44,6 +44,10 @@ BUTTON_LABELS = {("NLI",): "Search NLI", ("WorldCat",): "Search WorldCat",
                  ("NLI", "WorldCat"): "Search NLI and WorldCat"}
 FILE_PREFIXES = {("NLI",): "NLI_Checked", ("WorldCat",): "WorldCat_Checked",
                  ("NLI", "WorldCat"): "Catalogs_Checked"}
+# Rejected OCLC logins allowed per browser session, so repeated wrong guesses
+# do not get the account locked. (A page reload starts a new session.)
+MAX_LOGIN_ATTEMPTS = 3
+
 
 def title_case(status):
     """On screen, statuses read as titles ("Harvard Only"); the spreadsheet
@@ -52,6 +56,10 @@ def title_case(status):
 
 
 st.set_page_config(page_title="Library Catalog ISBN Search", layout="centered")
+if not hasattr(st, "dialog"):  # e.g. an older Streamlit from Anaconda instead of .venv
+    st.error(f"This app needs Streamlit 1.49 or newer, but Streamlit {st.__version__} is running it. "
+             "Start the app with `.venv/bin/streamlit run app.py` (see the README).")
+    st.stop()
 st.title("Library Catalog ISBN Search")
 st.write("Upload a book list, select its ISBN column, and download a copy showing which books are "
          "held by the National Library of Israel and/or whether Harvard is the only library "
@@ -60,9 +68,9 @@ st.write("Upload a book list, select its ISBN column, and download a copy showin
 choice = st.radio("Catalogs to search", list(CATALOGS), index=0, horizontal=True)
 catalogs = CATALOGS[choice]
 if "NLI" in catalogs:
-    st.caption("NLI: green = yes, NLI has it · red = no match found · yellow = manual review needed")
+    st.caption("NLI: green = yes, NLI has it · red = no match found · yellow = manual review")
 if "WorldCat" in catalogs:
-    st.caption("WorldCat: green = Harvard Only · red = Shared Holdings · yellow = Manual Review")
+    st.caption("WorldCat: green = Harvard only · red = shared holdings · yellow = manual review")
 
 try:
     yaz_path = find_yaz_client()
@@ -70,28 +78,14 @@ except YazNotFoundError as exc:
     st.error(f"This computer is missing a required tool. {exc}")
     st.stop()
 
-worldcat_config, worldcat_problem = None, None
-try:
-    worldcat_config = wc.load_config(st.secrets)
-except wc.NotConfigured as exc:
-    worldcat_problem = str(exc)
-except Exception:
-    logging.exception("Reading WorldCat settings failed")
-    worldcat_problem = "WorldCat searching has not been configured yet."
 if "WorldCat" in catalogs:
-    if worldcat_config is None:
-        st.info(f"{worldcat_problem} NLI searching is still available; ask the app's maintainer "
-                "to add the OCLC settings.")
-    else:
-        st.caption("WorldCat results combine the holdings of every record that lists the book's ISBN; "
-                   "other editions of the work are not checked. Harvard symbols: "
-                   f"{', '.join(worldcat_config.harvard_symbols)}.")
+    st.caption("🔒 You will be asked for the OCLC authorization and password each time you search WorldCat.")
 
 # Completed searches are remembered for this browser session, so re-running
-# after an interruption does not search the same ISBNs again.
+# after an interruption does not search the same ISBNs again. (Results only:
+# no login details are ever kept here.)
 cache = st.session_state.setdefault("isbn_cache", {})
-worldcat_cache = (st.session_state.setdefault("worldcat_cache", {})
-                  .setdefault(worldcat_config.harvard_symbols, {}) if worldcat_config else {})
+worldcat_cache = st.session_state.setdefault("worldcat_cache", {}).setdefault(wc.HARVARD_SYMBOLS, {})
 
 # ---------------------------------------------------------------------------
 uploaded = st.file_uploader("Book spreadsheet (.xlsx or .csv)", type=["xlsx", "csv"])
@@ -168,15 +162,21 @@ if has_formulas(sheet):
                "formulas are not rewritten, so cell references in them may point to the wrong column "
                "in the downloaded copy. Consider uploading a copy with values only.")
 
-symbols = worldcat_config.harvard_symbols if worldcat_config else None
-signature = (file_hash, encoding, delimiter, sheet_name, header_row, isbn_col, catalogs, symbols)
+signature = (file_hash, encoding, delimiter, sheet_name, header_row, isbn_col, catalogs, wc.HARVARD_SYMBOLS)
 if st.session_state.get("result_signature") != signature:
     st.session_state.pop("completed", None)
 
 # ---------------------------------------------------------------------------
 button = BUTTON_LABELS[catalogs]
-ready = bool(rows) and ("WorldCat" not in catalogs or worldcat_config is not None)
-if st.button(button, type="primary", disabled=not ready):
+
+
+def run_search(worldcat_client=None):
+    """Search the chosen catalogs, showing progress where this is called.
+
+    `worldcat_client` is an already logged-in WorldCatClient (needed only
+    when WorldCat is among the catalogs). Stores the results in
+    st.session_state["completed"] and returns True if it finished.
+    """
     st.session_state.pop("completed", None)
     bar = st.progress(0.0)
     phase_text, count_text, timer_text, status_text = st.empty(), st.empty(), st.empty(), st.empty()
@@ -220,11 +220,11 @@ if st.button(button, type="primary", disabled=not ready):
                 preview_columns["NLI"] = {row: {"NLI Match": title_case(r.status), "NLI Notes": r.notes}
                                           for row, r in row_results.items()}
             else:
-                timer_text.caption("Connecting to WorldCat…")
-                with wc.WorldCatClient(worldcat_config, yaz_path, status_callback=on_status) as client:
-                    row_results, halted = process_worldcat_sheet(
-                        sheet, rows, isbn_col, client.search_isbn, worldcat_config.harvard_symbols,
-                        cache=worldcat_cache, progress=make_progress(to_search))
+                timer_text.caption("Searching WorldCat…")
+                worldcat_client.status_callback = on_status
+                row_results, halted = process_worldcat_sheet(
+                    sheet, rows, isbn_col, worldcat_client.search_isbn, wc.HARVARD_SYMBOLS,
+                    cache=worldcat_cache, progress=make_progress(to_search))
                 groups.append(worldcat_group(row_results))
                 preview_columns["WorldCat"] = {
                     row: {"WorldCat Status": title_case(r.status), "WorldCat Notes": r.notes}
@@ -235,7 +235,7 @@ if st.button(button, type="primary", disabled=not ready):
         logging.exception("Search run failed")
         st.error(f"The search stopped because of an unexpected error. ISBNs already searched are "
                  f"remembered; click {button} to continue.")
-        st.stop()
+        return False
     elapsed = time.perf_counter() - started
     for placeholder in (phase_text, count_text, timer_text, status_text):
         placeholder.empty()
@@ -245,7 +245,7 @@ if st.button(button, type="primary", disabled=not ready):
     except Exception:
         logging.exception("Export failed")
         st.error("The searches finished, but the Excel file could not be created.")
-        st.stop()
+        return False
     counts = dict(zip(catalogs, all_counts))
     preview = [{"Excel row": row, "ISBN (original)": "" if plans[row].raw is None else str(plans[row].raw),
                 **{k: v for name in catalogs for k, v in preview_columns[name][row].items()}}
@@ -253,6 +253,94 @@ if st.button(button, type="primary", disabled=not ready):
     st.session_state["result_signature"] = signature
     st.session_state["completed"] = dict(output=output, counts=counts, preview=preview, stopped=stopped,
                                          elapsed=elapsed, catalogs=catalogs, total=len(plans))
+    return True
+
+
+def close_login():
+    st.session_state.pop("oclc_login_open", None)
+
+
+LOGIN_FIELDS = ("oclc_authorization", "oclc_password")
+
+
+def ask_again(message):
+    """Redraw the login window, with empty fields, showing `message`."""
+    st.session_state["oclc_login_message"] = message  # the message only, never the login
+    st.rerun()
+
+
+@st.dialog("OCLC WorldCat login", on_dismiss=close_login)
+def worldcat_login():
+    """Ask for the OCLC login, check it, and run the search in this window.
+
+    The login exists only as local variables of this one call. The moment
+    it is read, the two fields' values are deleted from Streamlit's
+    server-side session (the form's clear_on_submit only clears the
+    browser), so it is never kept in st.session_state, and it never goes to
+    a file, a log or the spreadsheet. yaz-client receives it on its
+    standard input (not its command line) and exits when the search ends.
+    """
+    failures = st.session_state.get("oclc_failed_logins", 0)
+    if failures >= MAX_LOGIN_ATTEMPTS:
+        st.error(f"OCLC rejected the login {failures} times. To avoid locking the account, WorldCat "
+                 "searching is paused. Check the authorization and password, then reload the page "
+                 "to try again.")
+        return
+    message = st.session_state.pop("oclc_login_message", None)
+    if message:
+        st.error(message)
+    st.write("Enter the OCLC cataloging authorization and password. They are used for this search "
+             "only and are not saved.")
+    with st.form("oclc_login", clear_on_submit=True, border=False):
+        authorization = st.text_input("OCLC authorization", type="password", autocomplete="off",
+                                      key=LOGIN_FIELDS[0])
+        password = st.text_input("Password", type="password", autocomplete="new-password",
+                                 key=LOGIN_FIELDS[1])
+        submitted = st.form_submit_button(f"Log in and search", type="primary")
+    if not submitted:
+        return
+    for key in LOGIN_FIELDS:  # forget the typed values on the server right away
+        if key in st.session_state:
+            del st.session_state[key]
+    try:
+        config = wc.login(authorization, password)
+    except wc.LoginFormatError as exc:
+        ask_again(str(exc))
+    finally:
+        del authorization, password
+    with wc.WorldCatClient(config, yaz_path) as client:
+        del config
+        with st.spinner("Logging in to WorldCat…"):
+            try:
+                client.connect()
+            except wc.AuthenticationError:
+                failures += 1
+                st.session_state["oclc_failed_logins"] = failures
+                left = MAX_LOGIN_ATTEMPTS - failures
+                if not left:
+                    st.rerun()  # shows the "paused" message
+                ask_again("OCLC rejected the login. Check the authorization and password "
+                          f"({left} attempt{'s' if left != 1 else ''} left).")
+            except SearchError as exc:
+                ask_again(f"Could not connect to WorldCat ({str(exc).rstrip('.')}). Try again later.")
+        st.session_state["oclc_failed_logins"] = 0
+        finished = run_search(worldcat_client=client)
+    if finished:
+        close_login()
+        st.rerun()  # close this window and show the results
+
+
+if st.button(button, type="primary", disabled=not rows):
+    if "WorldCat" in catalogs:
+        st.session_state["oclc_login_open"] = True  # a flag only; never the login itself
+    else:
+        run_search()
+# The window stays open across reruns until it is closed or the search finishes.
+if st.session_state.get("oclc_login_open"):
+    if "WorldCat" in catalogs and rows:
+        worldcat_login()
+    else:
+        close_login()
 
 # ---------------------------------------------------------------------------
 completed = st.session_state.get("completed")
@@ -280,6 +368,8 @@ if completed:
         for column, (label, n, share) in zip(st.columns(len(groups)), groups):
             column.metric(title_case(label), n)
             column.caption(f"{share:.0%}")
+        st.caption("WorldCat results combine the holdings of every record that lists the book's ISBN; "
+                   "other editions of the work are not checked.")
         st.caption("“Harvard Only” means no other institution reports a holding on any WorldCat record "
                    "that lists the book's ISBN. Other editions of the work may be held elsewhere, and one "
                    "holding does not mean only one physical copy exists.")

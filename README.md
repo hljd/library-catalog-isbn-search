@@ -40,12 +40,12 @@ If the page says the app has gone to sleep, click the button to wake it up and w
 1. **Choose the catalogs** to search: NLI, OCLC WorldCat, or Both.
 2. **Upload** an Excel (`.xlsx`) or `.csv` file.
 3. **Check the selections:** worksheet, header row (the row with column names), and ISBN column. The app usually picks these correctly. It then tells you how many book rows it found.
-4. Click **Search** and keep the page open. NLI takes about 1 second per ISBN. WorldCat is slower (a few seconds per ISBN) because it is searched more cautiously.
+4. Click **Search**. For WorldCat (or Both), a login window opens: enter the OCLC cataloging authorization and password, then click **Log in and search**. The search runs inside that window; keep the page open. NLI takes about 1 second per ISBN. WorldCat is slower (a few seconds per ISBN) because it is searched more cautiously.
 5. Review the summary, then click **Download Excel file**.
 
 If the search is interrupted, click **Search** again. Books already checked are not searched again.
 
-If the app says *WorldCat searching has not been configured yet*, the OCLC login has not been set up (see [For maintainers](#configuring-oclc-credentials)). NLI searching still works.
+**About the OCLC login:** the app asks for it every time you search WorldCat and never saves it. See [OCLC login and security](#oclc-login-and-security).
 
 ## NLI results
 
@@ -80,7 +80,7 @@ The summary after a WorldCat search shows how many books are Harvard only, Share
 
 **How to read "Harvard only":**
 - It covers the WorldCat records that list this ISBN. **Other editions**, translations, or reprints of the work may be held elsewhere. It is **not** WorldCat.org's "editions in libraries" figure, which this app does not try to reproduce.
-- Every symbol in `OCLC_HARVARD_SYMBOLS` counts as Harvard, so the result is only as good as that list.
+- Every symbol in the app's list of Harvard symbols (currently `HUL`) counts as Harvard, so the result is only as good as that list.
 - It counts **institutions**, not copies. One institution may hold several copies.
 - Missing or incomplete holdings **never** produce "Harvard only". They go to Manual Review.
 
@@ -100,8 +100,8 @@ The summary after a WorldCat search shows how many books are Harvard only, Share
 |---|---|
 | The app is asleep or will not load | Click the button to wake it up and wait a minute. If it still does not load, reload the page. |
 | Many rows say "Connection timeout" or "Could not connect" | The catalog may be busy or down. Wait a few minutes, then click **Search** again. (OCLC lists routine maintenance as usually Sunday, 2–6 a.m.) |
-| "WorldCat rejected the login" | The OCLC authorization or password is wrong or expired. Ask the app's maintainer to check the settings. |
-| "WorldCat searching has not been configured yet" | The OCLC settings have not been added. NLI searching still works. |
+| "OCLC rejected the login" | The authorization or password is wrong or expired. Check it and try again. |
+| "WorldCat searching is paused" | OCLC rejected the login 3 times in this browser session. The app stops trying, so the account is not locked by repeated guesses. Check the login, then reload the page. |
 | Garbled text in the preview (CSV files) | Open **CSV options** and try another encoding. For Hebrew, try Windows-1255. |
 
 ---
@@ -120,7 +120,7 @@ The summary after a WorldCat search shows how many books are Harvard only, Share
 - **Rule for WorldCat:**
   - Only records that list the ISBN in their own 020 $a count as matches.
   - Holdings come from the MARC **948** fields: `$c` is the OCLC symbol and `$d` the institution name. Symbols are deduplicated, ignoring case.
-  - Holdings of all matching records (and of all ISBNs in one cell) are pooled. Harvard symbols are set with `OCLC_HARVARD_SYMBOLS` (default `HUL`); all of them count as Harvard.
+  - Holdings of all matching records (and of all ISBNs in one cell) are pooled. Harvard symbols are listed in `HARVARD_SYMBOLS` in `worldcat_z3950.py` (currently `HUL`); all of them count as Harvard.
   - **Shared holdings:** a Harvard symbol plus any other symbol in the pooled holdings. This stands even if something else could not be read.
   - **Harvard only:** only Harvard symbols, and everything was read in full: every hit retrieved, every search completed, and every matching record readable.
   - A record's holdings count as not fully read when it has no 948 fields, has a 948 missing `$c`, is 99,000 bytes or more (OCLC caps records at 105,000 bytes), is reported by OCLC as too large, or is deleted or unreadable.
@@ -128,45 +128,37 @@ The summary after a WorldCat search shows how many books are Harvard only, Share
 - **Read-only:** `worldcat_z3950.ALLOWED_COMMANDS` lists the only `yaz-client` commands the app may send. Any other command, such as `update`, `itemorder`, or `xmles` (Extended Services), is refused before it reaches OCLC. The app never changes WorldCat records or holdings.
 - **Pacing (WorldCat):** one connection per run, 1 second between lookups, a 60-second timeout per request, and at most 3 attempts per lookup. After 5 failed searches in a row, the run stops. A rejected login stops WorldCat searching immediately. A failed search is never reported as "no record found".
 
-### Configuring OCLC credentials
+### OCLC login and security
 
-The app reads `OCLC_AUTHORIZATION`, `OCLC_PASSWORD`, and optionally `OCLC_HARVARD_SYMBOLS` from **Streamlit secrets** first, then from **environment variables**. There is deliberately no form in the app for entering them. The values are never displayed, logged, or written to the output spreadsheet. Neither value may contain spaces.
+The app **never stores the OCLC login**. It does not read it from Streamlit secrets, environment variables, or files, and there is nothing to configure. Instead:
 
-**Local development**, option A (Streamlit secrets file):
-```bash
-cp .streamlit/secrets.toml.example .streamlit/secrets.toml
-# Edit .streamlit/secrets.toml and fill in the real values.
-# .gitignore excludes it; check with: git check-ignore .streamlit/secrets.toml
-```
+- **Each WorldCat search asks for the login** in a pop-up window. Both fields are masked, and browsers are asked not to save them.
+- **The login is checked with OCLC first**, before any searching. A wrong login is reported at once. After 3 rejected logins in one browser session, WorldCat searching pauses (reload the page to try again), so repeated guesses do not get the account locked.
+- **The login is held only during that one search.** It exists only inside the function running the search. The typed values are deleted from Streamlit's server-side session as soon as they are read. `yaz-client` receives them on its standard input (not its command line) and exits when the search ends. The login is never written to session state, logs, files, or the spreadsheet. Python cannot overwrite memory in place, so the values may linger in the server's memory until it is reused.
+- **Results, not logins, are remembered** for the browser session, so a repeated search skips ISBNs already checked.
 
-**Local development**, option B (environment variables, for this terminal session only):
-```bash
-read -r OCLC_AUTHORIZATION   # type the value; it is not saved in shell history
-read -rs OCLC_PASSWORD       # type the password; it is not shown
-export OCLC_AUTHORIZATION OCLC_PASSWORD
-.venv/bin/streamlit run app.py
-```
+**Limits to know about:**
+- **The connection to OCLC is not encrypted.** OCLC's Z39.50 service on port 210 is a plain connection, and OCLC's documentation does not mention an encrypted option. The login therefore crosses the internet unencrypted each time the app logs in, as with any Z39.50 cataloging client. The connection from your browser to the app is encrypted (HTTPS).
+- **The app is public.** Anyone with the link can open the login window, but no one can search WorldCat without the login. Consider restricting who can view the app in Streamlit's sharing settings, if your plan allows.
 
-**Streamlit Community Cloud:** open the app's dashboard, then **⋮ → Settings → Secrets**. Paste the lines from `.streamlit/secrets.toml.example` with the real values, and save. The app restarts with the new values. The official app is the only deployment that should hold the OCLC credentials; don't set up other deployments with them.
-
-Never commit `.streamlit/secrets.toml`, put the values in code, or paste them into issues, chats, or screenshots. If they are exposed, ask OCLC to reset the password.
+Never commit the login, put it in code, or paste it into issues, chats, or screenshots. If it is exposed, ask OCLC to reset the password.
 
 ### Checklist: first test of the real OCLC connection
 
-Do this right after adding the credentials to the official app, before telling staff that WorldCat searching is available. (Alternatively, run the app locally with the credentials first; see *Running locally* below.)
+Do this before telling staff that WorldCat searching is available, either on the official app or by running the app locally (see *Running locally* below).
 
-1. Configure the credentials as described above. Choose **OCLC WorldCat**. The "not configured" message should disappear, and the caption should show the Harvard symbols.
+1. Choose **OCLC WorldCat**. The caption should show the Harvard symbols and say that the login is asked for each time.
 2. Upload a small list (5–10 rows) that includes:
    - a book you know is held only by Harvard
    - a widely held book
    - an ISBN not in WorldCat (e.g. `9780000000002`)
    - an invalid ISBN
-3. Check that the login works. A "WorldCat rejected the login" message means the authorization or password is wrong. Try the authorization number without hyphens, if it had them.
+3. Click **Search WorldCat** and log in. "OCLC rejected the login" means the authorization or password is wrong; try the authorization number without hyphens, if it had them. Stop after 2 failures to avoid locking the account.
 4. For each row, open the linked WorldCat record and compare:
    - the OCLC number and title
    - the holding institutions in the notes, against what you see in Record Manager or Connexion
 5. Confirm that **948 holdings actually arrive**. If every found book shows "WorldCat returned no holdings (MARC 948)", element set `FA` is not being honored for this account. Contact OCLC.
-6. Check Harvard's symbols in the notes of your known Harvard books. Add any other Harvard symbols to `OCLC_HARVARD_SYMBOLS`.
+6. Check Harvard's symbols in the notes of your known Harvard books. Add any other Harvard symbols to `HARVARD_SYMBOLS` in `worldcat_z3950.py`.
 7. Check the widely held book: expect *Shared holdings*, or *Manual review* with a "too large" note.
 8. Check the diacritics in titles. Garbled titles suggest a character-set problem.
 9. Search **Both** on the same list, and confirm that the NLI columns match an NLI-only run.
@@ -185,7 +177,7 @@ Do this right after adding the credentials to the official app, before telling s
   .venv/bin/pip install -r requirements.txt
   .venv/bin/streamlit run app.py
   ```
-  Use `.venv/bin/streamlit` as shown; a different Python (such as Anaconda) may not have the required packages.
+  Use `.venv/bin/streamlit` as shown; a different Python (such as Anaconda) may have an older Streamlit or be missing packages. If you move or rename the folder, rebuild the environment (`.venv` records its own location): `python3 -m venv --clear .venv`, then run the `pip install` line again.
 - **Known limits:**
   - Formulas in an uploaded sheet are not adjusted for the inserted columns.
   - More than 20 NLI records, or more than 10 WorldCat records, for one ISBN goes to review.

@@ -197,41 +197,30 @@ def test_no_records_and_unretrievable_records_are_review():
 
 # --- configuration and credentials -------------------------------------------
 
-class Secrets:
-    def __init__(self, values=None, broken=False):
-        self.values, self.broken = values or {}, broken
-
-    def get(self, key):
-        if self.broken:
-            raise FileNotFoundError("no secrets.toml")
-        return self.values.get(key)
-
-
-def test_missing_credentials_are_reported_safely():
-    with pytest.raises(wc.NotConfigured, match="not been configured"):
-        wc.load_config(Secrets(broken=True), environ={})
-    with pytest.raises(wc.NotConfigured):
-        wc.load_config(Secrets({"OCLC_AUTHORIZATION": "100123456"}), environ={})
-
-
-def test_credentials_from_secrets_or_environment():
-    config = wc.load_config(Secrets({"OCLC_AUTHORIZATION": "100123456", "OCLC_PASSWORD": "s3cret"}),
-                            environ={"OCLC_PASSWORD": "other"})
+def test_login_checks_format_without_echoing():
+    config = wc.login(" 100123456 ", "s3cret")
     assert (config.authorization, config.password, config.harvard_symbols) == ("100123456", "s3cret", ("HUL",))
-    config = wc.load_config(Secrets(broken=True), environ={
-        "OCLC_AUTHORIZATION": "100123456", "OCLC_PASSWORD": "pw", "OCLC_HARVARD_SYMBOLS": "hul, HLS;hms"})
-    assert config.harvard_symbols == ("HUL", "HLS", "HMS")
+    with pytest.raises(wc.LoginFormatError, match="Enter both"):
+        wc.login("100123456", "")
+    with pytest.raises(wc.LoginFormatError) as exc:
+        wc.login("100123456", "bad pw")
+    assert "bad pw" not in str(exc.value)
+
+
+def test_no_stored_login_is_ever_read():
+    """The module has no way to read a login from secrets, the environment or
+    a file: only what is passed to login()."""
+    from conftest import ROOT
+    for path in (ROOT / "worldcat_z3950.py", ROOT / "app.py"):
+        source = path.read_text()
+        for stored in ("OCLC_AUTHORIZATION", "OCLC_PASSWORD", "st.secrets", "secrets.get", "getenv(\"OCLC"):
+            assert stored not in source, (path.name, stored)
+    assert not hasattr(wc, "load_config")
 
 
 def test_credentials_never_appear_in_repr():
     config = wc.WorldCatConfig("100123456", "s3cret")
     assert "s3cret" not in repr(config) and "s3cret" not in str(config) and "100123456" not in repr(config)
-
-
-def test_password_with_space_is_rejected_without_echo():
-    with pytest.raises(wc.NotConfigured) as exc:
-        wc.load_config(None, environ={"OCLC_AUTHORIZATION": "100123456", "OCLC_PASSWORD": "bad pw"})
-    assert "bad pw" not in str(exc.value)
 
 
 # --- read-only session -------------------------------------------------------
@@ -350,6 +339,18 @@ def test_oversized_diagnostic_is_review(fake_worldcat):
     with client:
         result = client.search_isbn(ISBN)
     assert result.status == wc.REVIEW and not result.failed and "too large" in result.reason
+
+
+def test_connect_checks_the_login_before_searching(fake_worldcat, monkeypatch):
+    client, log = fake_worldcat({})
+    with client:
+        client.connect()                                    # accepted: no exception
+    assert log().count("START") == 1 and "CMD find" not in log()
+    monkeypatch.setenv("FAKE_YAZ_MODE", "reject")
+    client, _ = fake_worldcat({})
+    with client, pytest.raises(wc.AuthenticationError) as exc:
+        client.connect()
+    assert client.login_rejected and SECRET not in str(exc.value)
 
 
 def test_rejected_login_fails_fast_without_leaking(fake_worldcat, monkeypatch):
