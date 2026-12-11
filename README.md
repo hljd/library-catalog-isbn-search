@@ -11,8 +11,8 @@ Upload a spreadsheet, choose which catalogs to search (**NLI** is selected by de
 
 | Column | What it shows |
 |---|---|
-| **NLI Match** | **Yes**, **No**, or **Manual review** |
-| **NLI Notes** | **Yes:** the book's title in NLI (click it to open the NLI record). **No:** left blank. **Manual review:** the reason to check by hand. |
+| **NLI Match** | **Yes**, **No**, or **Review** |
+| **NLI Notes** | **Yes:** the book's title in NLI (click it to open the NLI record). **No:** left blank. **Review:** the reason to check by hand. |
 
 ### WorldCat columns
 
@@ -20,7 +20,7 @@ Upload a spreadsheet, choose which catalogs to search (**NLI** is selected by de
 |---|---|
 | **WorldCat NLI Match** | **Yes:** WorldCat lists NLI as a holding institution. **No:** the holdings were read in full and NLI is not among them. **Review:** this could not be determined. |
 | **WorldCat Other Libraries** | Libraries other than Harvard and NLI. **Yes:** at least one institution other than Harvard and NLI reports a holding. **No:** the holdings were read in full and no such institution is listed. **Review:** this could not be determined. |
-| **WorldCat Notes** | **Manual review:** the reason first. Then the matched title and OCLC number (or a list, if several records match); **Holding libraries:** the number of different institutions (left out when unknown); whether Harvard's and NLI's holdings were found; the other libraries; and, for qualifying unique books, a line saying so. Click the cell to open the WorldCat record. |
+| **WorldCat Notes** | **Review:** the reason first. Then the matched title and OCLC number (or a list, if several records match); **Holding libraries:** the number of different institutions (left out when unknown); whether Harvard's and NLI's holdings were found; the other libraries; and, for qualifying unique books, a line saying so. Click the cell to open the WorldCat record. |
 
 "WorldCat NLI Match" comes **only from WorldCat**. It can differ from the NLI search: NLI's own catalog and its WorldCat holdings are not always in step.
 
@@ -55,8 +55,8 @@ If the search is interrupted, click **Search** again. Books already checked are 
 ## NLI results
 
 - **Yes:** NLI has a catalog record with this ISBN, and the record shows that NLI holds a copy.
-- **No:** NLI's catalog has no record with this ISBN.
-- **Manual review:** the app could not decide. Check the NLI Notes. Common reasons:
+- **No:** NLI's catalog has no record with this ISBN. NLI may still own the book under a record without an ISBN (common for older imprints) or with a mistyped one. **WorldCat NLI Match** often catches these.
+- **Review:** the app could not decide. Check the NLI Notes. Common reasons:
   - the ISBN is missing or invalid
   - the connection to NLI failed (a failed search is never reported as "No")
   - NLI has a record but shows no copy on the shelf (often an e-book)
@@ -81,12 +81,12 @@ Every book on the list is expected to be held by Harvard, but the app still chec
 | Harvard + NLI only | Yes | No | **Qualifying unique** |
 | Harvard + other libraries, no NLI | No | Yes | Shared holdings |
 | Harvard only | No | No | **Qualifying unique** |
-| Harvard not listed | from the holdings | from the holdings | Manual review |
-| Anything uncertain | Review where uncertain | Review where uncertain | Manual review (unless sharing is proven) |
+| Harvard not listed | from the holdings | from the holdings | Review |
+| Anything uncertain | Review where uncertain | Review where uncertain | Review (unless sharing is proven) |
 
 **Yes** needs only proof, so if another library is listed, the book is shared even if some other holdings could not be read. **No** needs the full holdings; anything uncertain is **Review**, never No.
 
-Common reasons for **Manual review**:
+Common reasons for **Review**:
 - Harvard's holding is not confirmed: no recognized Harvard symbol among the holders. Harvard may use another symbol, or its holding may be missing from WorldCat.
 - No WorldCat record lists this ISBN.
 - The holdings could not be fully read: the record has no holdings information, a holding lacks an institution symbol, the record is too large to send, or it is deleted or unreadable.
@@ -97,7 +97,7 @@ Common reasons for **Manual review**:
 - NLI's symbol is not configured (see *For maintainers*), so non-Harvard holders cannot be sorted.
 
 **The summary** after a WorldCat search shows:
-- **Qualifying Unique**, **Shared Holdings**, and **Manual Review**. Every book is in exactly one of these, so they add up to 100%.
+- **Qualifying Unique**, **Shared Holdings**, and **Review**. Every book is in exactly one of these, so they add up to 100%.
 - **NLI reported in WorldCat**, counted separately. These books also appear in one of the three groups.
 All percentages are out of **all book rows processed**.
 
@@ -116,7 +116,7 @@ All percentages are out of **all book rows processed**.
   - **WorldCat:** the holdings for all of them are combined, as for one ISBN.
 - ISBNs separated only by spaces, or with extra text such as `ISBN 978…` or `978… (pbk.)`, are treated as invalid. Remove the extra text before uploading.
 - The same book listed twice is searched only once.
-- The app searches by ISBN only. Books without an ISBN go to Manual Review.
+- The app searches by ISBN only. Books without an ISBN go to Review.
 
 ## Troubleshooting
 
@@ -148,11 +148,11 @@ All percentages are out of **all book rows processed**.
   - "Complete" means everything was read in full: every hit retrieved, every search completed, and every matching record readable. A record's holdings count as not fully read when it has no 948 fields, has a 948 missing `$c`, is 99,000 bytes or more (OCLC caps records at 105,000 bytes), is reported by OCLC as too large, or is deleted or unreadable.
   - **WorldCat NLI Match:** Yes if an NLI symbol is listed. No if complete and none is listed (and `NLI_SYMBOLS` is set, or there are no non-Harvard holders). Otherwise Review.
   - **WorldCat Other Libraries:** Yes if another symbol is listed (and `NLI_SYMBOLS` is set). No if complete and none is listed. Otherwise Review.
-  - **Qualifying unique:** a Harvard symbol and WorldCat Other Libraries = No. **Shared holdings:** a Harvard symbol and WorldCat Other Libraries = Yes. **Manual review:** everything else.
+  - **Qualifying unique:** a Harvard symbol and WorldCat Other Libraries = No. **Shared holdings:** a Harvard symbol and WorldCat Other Libraries = Yes. **Review:** everything else.
   - The result object also exposes `harvard_holding_confirmed`, `nli_holding_confirmed`, `other_holding_institutions`, `other_libraries_count` (None when not reliable), and `holdings_complete`.
 - **Institution symbols** (`worldcat_z3950.py`; not secrets):
   - `HARVARD_SYMBOLS = ("HUL",)`. Add Harvard's other symbols once confirmed.
-  - `NLI_SYMBOLS = ("J9U",)`. `J9U` is listed for the National Library of Israel, Jerusalem, in OCLC's [directory of members](https://www.oclc.org/en/contacts/libraries.html), and is also NLI's code in VIAF. It has not yet been confirmed on a live WorldCat record (see the checklist). **Do not add `NLI`:** that OCLC symbol belongs to Nobles County Library in Minnesota. If `NLI_SYMBOLS` is left empty, any book with a non-Harvard holder goes to Manual review instead of risking a wrong answer.
+  - `NLI_SYMBOLS = ("J9U",)`. `J9U` is listed for the National Library of Israel, Jerusalem, in OCLC's [directory of members](https://www.oclc.org/en/contacts/libraries.html), and is also NLI's code in VIAF. Live searches confirmed it: NLI catalog records carry the OCLC numbers of WorldCat records that list `J9U`. **Do not add `NLI`:** that OCLC symbol belongs to Nobles County Library in Minnesota. If `NLI_SYMBOLS` is left empty, any book with a non-Harvard holder goes to Review instead of risking a wrong answer.
 - **Read-only:** `worldcat_z3950.ALLOWED_COMMANDS` lists the only `yaz-client` commands the app may send. Any other command, such as `update`, `itemorder`, or `xmles` (Extended Services), is refused before it reaches OCLC. The app never changes WorldCat records or holdings.
 - **Pacing (WorldCat):** one connection per run, 1 second between lookups, a 60-second timeout per request, and at most 3 attempts per lookup. After 5 failed searches in a row, the run stops. A rejected login stops WorldCat searching immediately. A failed search is never reported as "no record found".
 
@@ -171,32 +171,11 @@ The app **never stores the OCLC login**. It does not read it from Streamlit secr
 
 Never commit the login, put it in code, or paste it into issues, chats, or screenshots. If it is exposed, ask OCLC to reset the password.
 
-### Checklist: first test of the real OCLC connection
-
-Do this before telling staff that WorldCat searching is available, either on the official app or by running the app locally (see *Running locally* below).
-
-1. Choose **OCLC WorldCat**. The captions should show the color key and say that the login is asked for each time.
-2. Upload a small list (5–10 rows) that includes:
-   - a book you know is held only by Harvard
-   - a widely held book
-   - an ISBN not in WorldCat (e.g. `9780000000002`)
-   - an invalid ISBN
-3. Click **Search WorldCat** and log in. "OCLC rejected the login" means the authorization or password is wrong; try the authorization number without hyphens, if it had them. Stop after 2 failures to avoid locking the account.
-4. For each row, open the linked WorldCat record and compare:
-   - the OCLC number and title
-   - the holding institutions in the notes, against what you see in Record Manager or Connexion
-5. Confirm that **948 holdings actually arrive**. If every found book shows "WorldCat returned no holdings (MARC 948)", element set `FA` is not being honored for this account. Contact OCLC.
-6. Check Harvard's symbols in the notes of your known Harvard books. Add any other Harvard symbols to `HARVARD_SYMBOLS` in `worldcat_z3950.py`.
-7. Include a book you know NLI has in WorldCat. Confirm that **WorldCat NLI Match** is *Yes* and the notes show `J9U`. If NLI shows up under another symbol, or with a "Check:" note, add that symbol to `NLI_SYMBOLS`.
-8. Check the widely held book: expect *WorldCat Other Libraries = Yes*, or *Review* with a "too large" note.
-9. Check the diacritics in titles. Garbled titles suggest a character-set problem.
-10. Search **Both** on the same list, and confirm that the NLI columns match an NLI-only run.
-
 ### Other maintenance notes
 
 - **Tests:** `.venv/bin/pip install -r requirements-dev.txt`, then `.venv/bin/python -m pytest`. Tests run offline, and WorldCat is tested with mock MARC records and a fake `yaz-client`. Add `NLI_LIVE_TESTS=1` to also query NLI. There is no automated live WorldCat test.
 - **Hosting:** Streamlit Community Cloud, with YAZ installed via `packages.txt`.
-  - **Official:** [librarysearch.streamlit.app](https://librarysearch.streamlit.app), deployed from [hljd/library-catalog-isbn-search](https://github.com/hljd/library-catalog-isbn-search). This is the link to give library staff, and the only deployment with the OCLC credentials.
+  - **Official:** [librarysearch.streamlit.app](https://librarysearch.streamlit.app), deployed from [hljd/library-catalog-isbn-search](https://github.com/hljd/library-catalog-isbn-search). This is the link to give library staff.
   - Check changes locally (see below) before pushing to `hljd`, since every push updates the official app.
 - **Running locally** (for development; needs YAZ: `brew install yaz` or `sudo port install yaz`):
   ```bash
@@ -217,6 +196,6 @@ Do this before telling staff that WorldCat searching is available, either on the
     - whether OCLC indexes ISBN-10 and ISBN-13 forms together
     - whether records near the size limit lose 948 fields silently
 - **References:**
-  - [NLI catalog search](https://www.nli.org.il/en/search?projectName=NLI): for checking Manual Review rows by hand.
+  - [NLI catalog search](https://www.nli.org.il/en/search?projectName=NLI): for checking Review rows by hand.
   - [NLI services for librarians](https://www.nli.org.il/en/at-your-service/librarians): NLI's Z39.50 connection details.
   - [OCLC Z39.50 Cataloging configuration guide](https://help.oclc.org/Metadata_Services/Z3950_Cataloging/Get_started_with_the_OCLC_Z3950_Cataloging_service/Configuration_guide_for_OCLC_Z39.50_Cataloging) and [search tips](https://help.oclc.org/Metadata_Services/Z3950_Cataloging/Use_Z39.50_Cataloging/Search_tips_for_OCLC_Z39.50_Cataloging): host, element sets, and the 948 holdings field.

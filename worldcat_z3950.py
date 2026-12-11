@@ -44,7 +44,7 @@ reported); "No" needs complete, reliable holdings; anything else is Review.
 Unknown is never turned into No.
 
 The summary category (`status`) is Qualifying unique, Shared holdings or
-Manual review (see `evaluate`). This is about the records for this ISBN, not
+Review (see `evaluate`). This is about the records for this ISBN, not
 every edition of the work, and one holding institution does not mean one
 physical copy. Missing or incomplete holdings are never read as zero holdings.
 NLI's absence from WorldCat says nothing about NLI's own catalog, which the
@@ -73,7 +73,7 @@ CONNECT_TIMEOUT = 30
 COMMAND_TIMEOUT = 60        # FA records of widely held books can be large
 REQUEST_GAP_SECONDS = 1.0   # pause between lookups on one connection
 RETRY_DELAYS = (5, 15)      # => up to 3 attempts per lookup
-MAX_RECORDS = 10            # more hits than this => Manual Review
+MAX_RECORDS = 10            # more hits than this => Review
 
 # ISO 2709 cannot describe a record longer than 99,999 bytes, and OCLC caps
 # records at 105,000 bytes. A record this close to the limit may have been
@@ -92,7 +92,7 @@ HARVARD_SYMBOLS = ("HUL",)
 # NLI's code in VIAF. Note that the symbol "NLI" belongs to a different
 # library (Nobles County Library, Minnesota), so it must NOT be added here.
 # Add any other verified NLI symbols. If this is left empty, NLI cannot be
-# told apart from other libraries, and affected books go to Manual review.
+# told apart from other libraries, and affected books go to Review.
 NLI_SYMBOLS = ("J9U",)
 
 # Answers in the two Yes/No/Review columns.
@@ -101,7 +101,7 @@ YES, NO, UNSURE = "Yes", "No", "Review"
 # Summary categories (mutually exclusive; not exported as a column).
 UNIQUE = "Qualifying unique"   # Harvard confirmed; only Harvard and/or NLI
 SHARED = "Shared holdings"     # Harvard confirmed; another library too
-REVIEW = "Manual review"       # anything else; the reason is in the notes
+REVIEW = "Review"              # anything else; the reason is in the notes
 CATEGORIES = (UNIQUE, SHARED, REVIEW)
 
 # Names that suggest Harvard or NLI. Used only to add a "check this symbol"
@@ -187,6 +187,7 @@ class WorldCatRecord:
     holdings_fields: int = 0     # number of 948 fields
     incomplete: bool = False     # some 948 has no $c (an unidentified holder)
     problem: str = ""            # set when the holdings cannot be trusted
+    issue: str = ""              # the same, in a few words (for record lines)
     size: int = 0                # record length in bytes
 
     @property
@@ -235,11 +236,18 @@ def summarize_record(marc, size=0):
         record.holdings.append(Holding(symbol, name))
     if not record.oclc_number:
         record.problem = "the record has no OCLC number (MARC 001/035)"
+        record.issue = "no OCLC number"
     elif marc.leader[5:6] == "d":
         record.problem = "the record is marked as deleted"
+        record.issue = "deleted record"
     elif size >= OVERSIZE_BYTES:
         record.problem = (f"the record is very large ({size:,} bytes, near OCLC's size limit), "
                           "so its holdings may be truncated")
+        record.issue = "record too large; holdings may be cut off"
+    elif not record.holdings_fields:
+        record.issue = "no holdings field (948)"
+    elif record.incomplete:
+        record.issue = "a holding has no institution symbol (948 $c)"
     return record
 
 
@@ -280,7 +288,7 @@ class WorldCatResult:
     nli_in_worldcat: str = UNSURE                  # column "WorldCat NLI Match"
     other_libraries: str = UNSURE                  # column "WorldCat Other Libraries"
     holdings_complete: bool = False                # every holding read, nothing failed
-    reason: str = ""                               # why Manual review
+    reason: str = ""                               # why Review
     blocker: str = ""      # the search itself was not completed (failure, too many hits)
     failed: bool = False   # the search failed: retry later, never cache
 
@@ -307,7 +315,7 @@ def _unreadable(record):
     if record.problem:
         return f"OCLC {record.oclc_number or '?'}: {record.problem}"
     if not record.holdings_fields:
-        return (f"OCLC {record.oclc_number}: WorldCat returned no holdings (MARC 948); "
+        return (f"OCLC {record.oclc_number}: no holdings field (MARC 948); "
                 "not treated as zero holdings")
     if record.incomplete:
         return f"OCLC {record.oclc_number}: some holdings (MARC 948) lack an institution symbol ($c)"
@@ -332,7 +340,7 @@ def evaluate(records, harvard_symbols, nli_symbols=NLI_SYMBOLS, unmatched=(), pr
     Category (`status`):
     * Qualifying unique -- Harvard confirmed and Other libraries is "No".
     * Shared holdings   -- Harvard confirmed and Other libraries is "Yes".
-    * Manual review     -- everything else (including Harvard not
+    * Review            -- everything else (including Harvard not
       confirmed), with the reason.
     """
     harvard_set, nli_set = _symbols(harvard_symbols), _symbols(nli_symbols)
@@ -577,7 +585,7 @@ class WorldCatClient:
 
     def search_isbn(self, isbn):
         """Search one validated ISBN. Never raises SearchError: failures
-        become Manual Review results with failed=True."""
+        become Review results with failed=True."""
         if self.login_rejected:
             return blocked(str(AuthenticationError()), failed=True)
         forms = [isbn13(isbn)]
@@ -642,7 +650,7 @@ def _institutions(records, symbols, named=MAX_NAMED_OTHERS):
 
 def _record_line(record, harvard_symbols, nli_symbols):
     if _unreadable(record):
-        holdings = "holdings not fully read"
+        holdings = record.issue or "holdings not fully read"
     else:
         count, held = len(record.symbols), set(record.symbols)
         harvard = "yes" if _symbols(harvard_symbols) & held else "no"
@@ -663,7 +671,7 @@ def result_notes(result, harvard_symbols, nli_symbols=NLI_SYMBOLS):
     """A concise, staff-readable explanation of a (pooled) result."""
     lines = []
     if result.status == REVIEW:
-        lines.append(result.reason or "Manual review required")
+        lines.append(result.reason or "Review required")
     records = result.records
     if len(records) == 1:
         lines.append(f"{_short(records[0].title)} (OCLC {records[0].oclc_number})")

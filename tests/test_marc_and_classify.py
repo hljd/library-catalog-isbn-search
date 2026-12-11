@@ -1,4 +1,4 @@
-"""MARC parsing and Yes / Manual Review decisions, including real NLI data."""
+"""MARC parsing and Yes / Review decisions, including real NLI data."""
 import pytest
 
 from conftest import FIXTURES, book, marc_record

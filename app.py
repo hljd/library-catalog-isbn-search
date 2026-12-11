@@ -50,8 +50,8 @@ MAX_LOGIN_ATTEMPTS = 3
 
 
 def title_case(status):
-    """On screen, statuses read as titles ("Qualifying Unique"); the
-    spreadsheet keeps the stored wording ("Manual review")."""
+    """On screen, statuses read as titles ("Shared Holdings"); the
+    spreadsheet keeps the stored wording ("Shared holdings")."""
     return status.title()
 
 
@@ -68,7 +68,7 @@ st.write("Upload a book list, select its ISBN column, and download a copy showin
 choice = st.radio("Catalogs to search", list(CATALOGS), index=0, horizontal=True)
 catalogs = CATALOGS[choice]
 if "NLI" in catalogs:
-    st.caption("NLI: green = yes, NLI has it · red = no match found · yellow = manual review")
+    st.caption("NLI: green = yes, NLI has it · red = no match found · yellow = review")
 if "WorldCat" in catalogs:
     st.caption("WorldCat NLI Match: blue = yes · gray = no · yellow = review")
     st.caption("WorldCat Other Libraries (excl. Harvard & NLI): green = yes, shared · red = no, qualifying unique · "
@@ -361,7 +361,7 @@ if completed:
             st.subheader("NLI results")
         counts = completed["counts"]["NLI"]
         total = sum(counts.values())
-        for column, (label, key) in zip(st.columns(3), [("Yes", YES), ("No", NO), ("Manual Review", REVIEW)]):
+        for column, (label, key) in zip(st.columns(3), [("Yes", YES), ("No", NO), ("Review", REVIEW)]):
             column.metric(label, counts.get(key, 0))
             if total:
                 column.caption(f"{counts.get(key, 0) / total:.0%}")
@@ -381,7 +381,7 @@ if completed:
         st.caption("“Qualifying Unique” means Harvard's holding is confirmed and no institution other than "
                    "Harvard and NLI reports a holding on any WorldCat record that lists the book's ISBN. "
                    "Other editions of the work may be held elsewhere, and one holding does not mean only "
-                   "one physical copy exists. “Manual Review” includes books whose Harvard holding is "
+                   "one physical copy exists. “Review” includes books whose Harvard holding is "
                    "not confirmed.")
     st.dataframe(completed["preview"], hide_index=True)
     st.download_button("Download Excel file", data=completed["output"],

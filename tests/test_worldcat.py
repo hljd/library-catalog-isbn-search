@@ -225,7 +225,7 @@ def test_main_scenarios(holdings, expected):
     ([YALE], "No", "Yes"),
 ])
 def test_harvard_not_confirmed_is_never_unique(holdings, nli, others):
-    """5. Columns follow the actual holdings; the category stays Manual review."""
+    """5. Columns follow the actual holdings; the category stays Review."""
     result = classify(worldcat_record("1", [ISBN], holdings))
     assert answers(result) == (nli, others, wc.REVIEW)
     assert not result.harvard_holding_confirmed
@@ -233,7 +233,7 @@ def test_harvard_not_confirmed_is_never_unique(holdings, nli, others):
     row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: result}, HARVARD, NLI_SYMBOLS)
     assert "Harvard: NOT confirmed" in row.notes.splitlines()
     from spreadsheet_processor import _worldcat_fills
-    assert [f.fgColor.rgb[-6:] for f in _worldcat_fills(row)][1:] == ["FFF1CF", "FFF1CF"]  # review styling
+    assert [f.fgColor.rgb[-6:] for f in _worldcat_fills(row)][1:] == ["FFF0BD", "FFF0BD"]  # review styling
 
 
 def test_several_nli_symbols_are_all_nli():
@@ -631,11 +631,11 @@ def test_summary_categories_are_exclusive_and_nli_is_separate():
     total, categories, nli = wc.summary(rows)
     assert total == 10
     assert categories == [("Qualifying unique", 2, 0.2), ("Shared holdings", 3, 0.3),
-                          ("Manual review", 5, 0.5)]
+                          ("Review", 5, 0.5)]
     assert sum(n for _, n, _ in categories) == total
     assert nli == (5, 0.5)                                  # overlaps the categories
     assert wc.summary([]) == (0, [("Qualifying unique", 0, 0.0), ("Shared holdings", 0, 0.0),
-                                  ("Manual review", 0, 0.0)], (0, 0.0))
+                                  ("Review", 0, 0.0)], (0, 0.0))
 
 
 def _sheet():
@@ -674,8 +674,8 @@ def test_combined_export_keeps_both_catalogs():
     assert ws.cell(1, 4).alignment.wrap_text and not ws.cell(1, 1).alignment.wrap_text
     # Each catalog colors only its own columns; the input columns keep no fill.
     assert ws.cell(3, 1).fill.fgColor.rgb.endswith("F7D9D9")        # NLI No: red (unchanged)
-    assert [ws.cell(2, c).fill.fgColor.rgb[-6:] for c in (3, 4, 5)] == ["ECEFF2", "FCE4E4", "FCE4E4"]
-    assert [ws.cell(3, c).fill.fgColor.rgb[-6:] for c in (3, 4, 5)] == ["FFF1CF"] * 3
+    assert [ws.cell(2, c).fill.fgColor.rgb[-6:] for c in (3, 4, 5)] == ["E6E6E6", "F7D9D9", "F7D9D9"]
+    assert [ws.cell(3, c).fill.fgColor.rgb[-6:] for c in (3, 4, 5)] == ["FFF0BD"] * 3
     assert ws.cell(2, 6).fill.fill_type is None
     assert nli_counts == {YES: 1, NO: 1} and wc_counts == {wc.UNIQUE: 1, wc.REVIEW: 1}
 
@@ -691,7 +691,47 @@ def test_worldcat_only_export_colors_only_new_columns():
     ws = load_workbook(io.BytesIO(output))["Books"]
     assert ws.max_column == 5 and ws.cell(1, 4).value == "Title"
     assert [ws.cell(2, c).value for c in (1, 2)] == ["No", "Yes"]
-    assert [ws.cell(2, c).fill.fgColor.rgb[-6:] for c in (1, 2, 3)] == ["ECEFF2", "DCF3E5", "DCF3E5"]
-    assert [ws.cell(3, c).fill.fgColor.rgb[-6:] for c in (1, 2, 3)] == ["FFF1CF"] * 3
+    assert [ws.cell(2, c).fill.fgColor.rgb[-6:] for c in (1, 2, 3)] == ["E6E6E6", "DDF1D8", "DDF1D8"]
+    assert [ws.cell(3, c).fill.fgColor.rgb[-6:] for c in (1, 2, 3)] == ["FFF0BD"] * 3
     assert all(ws.cell(r, c).fill.fill_type is None for r in (2, 3) for c in (4, 5))
     assert ws.cell(3, 3).value.startswith("Connection timeout")
+
+
+def test_record_lines_name_the_holdings_problem():
+    data = (worldcat_record("1", [ISBN], [HUL, YALE], title="Held")
+            + worldcat_record("2", [ISBN], [], title="Empty")
+            + worldcat_record("3", [ISBN], [YALE, None], title="Partial"))
+    row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: _result(data)}, HARVARD, NLI_SYMBOLS)
+    lines = row.notes.splitlines()
+    assert "OCLC 2: Empty (no holdings field (948))" in lines
+    assert "OCLC 3: Partial (a holding has no institution symbol (948 $c))" in lines
+    assert not any("not fully read" in line for line in lines)
+
+
+def test_existing_links_move_with_their_cells():
+    """Re-uploading an output (or any sheet with links): links follow their text."""
+    wb = _sheet()
+    sheet = wb["Books"]
+    sheet["A2"].hyperlink = "https://example.org/unique"
+    wb = load_workbook(io.BytesIO(_save(wb)))            # as if uploaded
+    sheet = wb["Books"]
+    rows = data_rows(sheet)
+    wcat = {ISBN: _result(worldcat_record("111", [ISBN], [HUL])),
+            "9780000000002": wc.classify("9780000000002", [], HARVARD)}
+    wc_rows, _ = process_worldcat_sheet(sheet, rows, 2, wcat.__getitem__, HARVARD)
+    first, _ = render_groups(wb, "Books", [worldcat_group(wc_rows)])
+    wb = load_workbook(io.BytesIO(first))                 # the WorldCat output, uploaded again
+    sheet = wb["Books"]
+    nli = {ISBN: SearchResult(NO), "9780000000002": SearchResult(NO)}
+    nli_rows, _ = process_sheet(sheet, data_rows(sheet), 5, nli.__getitem__)
+    second, _ = render_groups(wb, "Books", [nli_group(nli_rows)])
+    ws = load_workbook(io.BytesIO(second))["Books"]
+    links = {c.coordinate: c.hyperlink.target for r in ws.iter_rows() for c in r if c.hyperlink}
+    assert ws["E1"].value == "WorldCat Notes" and ws["F2"].value == "Unique"
+    assert links == {"E2": "https://search.worldcat.org/title/111", "F2": "https://example.org/unique"}
+
+
+def _save(wb):
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()

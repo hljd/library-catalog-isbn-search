@@ -28,18 +28,20 @@ FILLS = {
     REVIEW: PatternFill("solid", fgColor="FFF0BD"),  # yellow
 }
 WORLDCAT_HEADERS = ("WorldCat NLI Match", "WorldCat Other Libraries", "WorldCat Notes")
-REVIEW_FILL = PatternFill("solid", fgColor="FFF1CF")      # light yellow
-NLI_IN_WORLDCAT_FILLS = {                                 # informational colors
-    wc.YES: PatternFill("solid", fgColor="DCEBFA"),       # light blue
-    wc.NO: PatternFill("solid", fgColor="ECEFF2"),        # light gray
-    wc.UNSURE: REVIEW_FILL,
+# WorldCat uses the same palette as NLI (and the division's other apps), plus
+# a blue and a gray of the same lightness for the informational column.
+NLI_IN_WORLDCAT_FILLS = {
+    wc.YES: PatternFill("solid", fgColor="D7E6F4"),       # blue
+    wc.NO: PatternFill("solid", fgColor="E6E6E6"),        # gray
+    wc.UNSURE: FILLS[REVIEW],                             # yellow
 }
-# "WorldCat Other Libraries" and "WorldCat Notes" follow the row's category, which is
-# the column's own value except when Harvard is not confirmed (always review).
+# "WorldCat Other Libraries" and "WorldCat Notes" follow the row's category,
+# which is the column's own value except when Harvard is not confirmed
+# (always review).
 CATEGORY_FILLS = {
-    wc.SHARED: PatternFill("solid", fgColor="DCF3E5"),    # light green: Yes
-    wc.UNIQUE: PatternFill("solid", fgColor="FCE4E4"),    # light red: No (qualifies)
-    wc.REVIEW: REVIEW_FILL,
+    wc.SHARED: FILLS[YES],     # green: Yes
+    wc.UNIQUE: FILLS[NO],      # red: No (qualifies)
+    wc.REVIEW: FILLS[REVIEW],  # yellow
 }
 THIN = Side(style="thin", color="FF000000")
 ALL_BORDERS = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
@@ -201,7 +203,7 @@ def run_searches(keys, search, cache=None, progress=None,
     `cache` (a dict) holds completed results from earlier runs in this
     session; failed searches are never cached, so they are retried next time.
     If several searches in a row fail, the catalog is probably unreachable:
-    the remaining ISBNs are marked Manual Review instead of waiting on more
+    the remaining ISBNs are marked Review instead of waiting on more
     timeouts. `progress(done, total, cached)` is called after each key.
     Returns (results, stopped_message_or_None).
     """
@@ -261,7 +263,7 @@ def combine_row(plan, results):
     * Yes if any ISBN in the cell is a verified NLI match (NLI Notes: title only).
     * No (NLI Notes blank) only if the cell holds no invalid text and EVERY search completed
       with zero hits.
-    * Otherwise Manual Review, with the reasons.
+    * Otherwise Review, with the reasons.
     The hyperlink points to the first NLI record listed.
     """
     if not plan.isbns:
@@ -285,7 +287,7 @@ def combine_row(plan, results):
         if result.status == NO:
             text = NO_MATCH_NOTE
         else:
-            text = result.reason or "Manual review required"
+            text = result.reason or "Review required"
         lines.append(f"ISBN {isbn}: {text}" if labelled else text)
         if result.status == REVIEW and result.records:
             lines.extend(_records_text(result.records))
@@ -300,13 +302,18 @@ def combine_row(plan, results):
 # --------------------------------------------------------------------------
 
 def insert_output_columns(sheet, count):
-    """Insert `count` columns at A, shifting merged ranges and widths too.
+    """Insert `count` columns at A, shifting merged ranges, widths and links too.
 
-    (openpyxl moves cell values but not these layout definitions.)
+    (openpyxl moves cell values but not these layout definitions, and a
+    moved cell's hyperlink would still point at its old address.)
     """
     merged_ranges = [copy(area) for area in sheet.merged_cells.ranges]
     dimensions = {name: copy(dim) for name, dim in sheet.column_dimensions.items()}
     sheet.insert_cols(1, count)
+    for row in sheet.iter_rows():
+        for cell in row:
+            if cell.hyperlink is not None:
+                cell.hyperlink.ref = cell.coordinate
     sheet.merged_cells = MultiCellRange()
     for area in merged_ranges:
         area.shift(col_shift=count)

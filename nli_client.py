@@ -20,7 +20,7 @@ connection per ISBN:
 
 Failures (timeouts, dropped connections, unreadable responses) are retried a
 bounded number of times on a fresh connection. If they persist, the ISBN is
-reported as "Manual Review" -- never as "No".
+reported as "Review" -- never as "No".
 """
 import logging
 import os
@@ -50,11 +50,11 @@ CONNECT_TIMEOUT = 20      # seconds to establish a connection
 COMMAND_TIMEOUT = 30      # seconds for one search or record retrieval
 REQUEST_GAP_SECONDS = 0.3  # polite pause between searches on one connection
 RETRY_DELAYS = (3, 10)    # => up to 3 attempts per search
-MAX_RECORDS = 20          # more hits than this for one ISBN => Manual Review
+MAX_RECORDS = 20          # more hits than this for one ISBN => Review
 
 RECORD_URL = "https://www.nli.org.il/en/books/NNL_ALEPH{}/NLI"
 
-YES, NO, REVIEW = "Yes", "No", "Manual review"
+YES, NO, REVIEW = "Yes", "No", "Review"
 
 # Where yaz-client is commonly installed, checked after $NLI_YAZ_CLIENT and PATH.
 YAZ_CANDIDATES = (
@@ -220,11 +220,11 @@ class SearchResult:
 
 
 def classify(isbn, records):
-    """Decide Yes / Manual Review for a search that returned records.
+    """Decide Yes / Review for a search that returned records.
 
     * Yes: at least one record lists this ISBN (or its ISBN-10/13 equivalent)
       in its own ISBN field (020 $a) AND has an NLI holdings field (852 $b).
-    * Manual Review: records came back, but none passes both checks. (Example:
+    * Review: records came back, but none passes both checks. (Example:
       an e-book record that mentions our ISBN only as a related print edition
       in 776 $z is NOT counted as a match.)
     """
@@ -466,7 +466,7 @@ class NliClient:
 
     def search_isbn(self, isbn):
         """Search one validated ISBN. Never raises SearchError: failures
-        become Manual Review results with failed=True."""
+        become Review results with failed=True."""
         forms = [isbn13(isbn)]
         alternate = isbn10(isbn)
         if alternate and alternate not in forms:

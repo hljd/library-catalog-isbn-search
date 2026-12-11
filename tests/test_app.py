@@ -97,7 +97,7 @@ def test_login_runs_the_search_and_is_not_kept(app):
     preview = completed["preview"][0]
     assert preview["WorldCat NLI Match"] == "No" and preview["WorldCat Other Libraries"] == "No"
     assert "Qualifying unique" in preview["WorldCat Notes"]
-    assert [m.label for m in app.metric] == ["Qualifying Unique", "Shared Holdings", "Manual Review"]
+    assert [m.label for m in app.metric] == ["Qualifying Unique", "Shared Holdings", "Review"]
     assert any("NLI reported in WorldCat:** 0 of 1 book" in m.value for m in app.markdown)
     captions = " ".join(c.value for c in app.caption)
     assert ("WorldCat results combine the holdings of every record that lists the book's ISBN; "
