@@ -22,6 +22,8 @@ HUL = ("HUL", "Harvard Univ Libr")
 YALE = ("YUS", "Yale Univ Libr")
 NYPL = ("NYP", "New York Pub Libr")
 HARVARD = ("HUL",)
+NLI = ("J9U", "National Library of Israel")
+NLI_SYMBOLS = ("J9U",)
 
 
 def records(data):
@@ -30,8 +32,8 @@ def records(data):
     return found
 
 
-def classify(data, symbols=HARVARD, isbn=ISBN):
-    return wc.classify(isbn, records(data), symbols)
+def classify(data, symbols=HARVARD, isbn=ISBN, nli=NLI_SYMBOLS):
+    return wc.classify(isbn, records(data), symbols, nli_symbols=nli)
 
 
 # --- 948 parsing ------------------------------------------------------------
@@ -72,12 +74,12 @@ def test_marc8_record_is_decoded():
 
 def test_harvard_only():
     result = classify(worldcat_record("1", [ISBN], [HUL]))
-    assert result.status == wc.HARVARD_ONLY and result.holding_count == 1 and result.harvard == ["HUL"]
+    assert result.status == wc.UNIQUE and result.holding_count == 1 and result.harvard == ["HUL"]
 
 
 def test_harvard_only_with_duplicate_harvard_948():
     result = classify(worldcat_record("1", [ISBN], [HUL, ("HUL", "Harvard again")]))
-    assert result.status == wc.HARVARD_ONLY and result.holding_count == 1
+    assert result.status == wc.UNIQUE and result.holding_count == 1
 
 
 def test_shared_holdings():
@@ -88,16 +90,17 @@ def test_shared_holdings():
 
 def test_no_harvard_symbol_is_review():
     result = classify(worldcat_record("1", [ISBN], [YALE]))
-    assert result.status == wc.REVIEW and "No recognized Harvard symbol (HUL)" in result.reason
+    assert result.status == wc.REVIEW and "no recognized Harvard symbol (HUL)" in result.reason
+    assert "not a qualifying unique holding" in result.reason
 
 
 def test_configured_harvard_symbols_all_count_as_harvard():
     data = worldcat_record("1", [ISBN], [HUL, ("HLS", "Harvard Law")])
     assert classify(data).status == wc.SHARED   # with only HUL configured, HLS counts as outside
     result = classify(data, symbols=("HUL", "HLS"))
-    assert result.status == wc.HARVARD_ONLY and result.holding_count == 2
+    assert result.status == wc.UNIQUE and result.holding_count == 2
     assert result.harvard == ["HUL", "HLS"]
-    assert classify(worldcat_record("1", [ISBN], [("HLS", "Law")]), symbols=("HUL", "HLS")).status == wc.HARVARD_ONLY
+    assert classify(worldcat_record("1", [ISBN], [("HLS", "Law")]), symbols=("HUL", "HLS")).status == wc.UNIQUE
 
 
 def test_no_948_is_review_not_unique():
@@ -149,7 +152,7 @@ def test_harvard_on_one_record_and_others_on_another_is_shared():
 def test_duplicate_records_held_only_by_harvard_are_harvard_only():
     data = worldcat_record("1", [ISBN], [HUL]) + worldcat_record("2", [ISBN], [HUL])
     result = classify(data)
-    assert result.status == wc.HARVARD_ONLY and result.holding_count == 1
+    assert result.status == wc.UNIQUE and result.holding_count == 1
 
 
 def test_several_records_without_harvard_are_review():
@@ -181,7 +184,7 @@ def test_record_not_listing_isbn_in_020a_needs_review():
 def test_only_matching_record_is_used():
     """A returned record that does not list our ISBN is ignored if another does."""
     data = worldcat_record("1", [ISBN], [HUL]) + worldcat_record("2", ["9780306406157"], [YALE])
-    assert classify(data).status == wc.HARVARD_ONLY
+    assert classify(data).status == wc.UNIQUE
 
 
 def test_no_records_and_unretrievable_records_are_review():
@@ -195,11 +198,154 @@ def test_no_records_and_unretrievable_records_are_review():
     assert shared.status == wc.SHARED   # proof of sharing stands
 
 
+# --- Harvard / NLI / other libraries (revised uniqueness policy) ------------
+
+def answers(result):
+    return result.nli_in_worldcat, result.other_libraries, result.status
+
+
+@pytest.mark.parametrize("holdings, expected", [
+    ([HUL, NLI, YALE], ("Yes", "Yes", wc.SHARED)),      # 1. Harvard + NLI + another library
+    ([HUL, NLI], ("Yes", "No", wc.UNIQUE)),             # 2. Harvard + NLI only: qualifies
+    ([HUL, YALE], ("No", "Yes", wc.SHARED)),            # 3. Harvard + another library
+    ([HUL], ("No", "No", wc.UNIQUE)),                   # 4. Harvard only: qualifies
+])
+def test_main_scenarios(holdings, expected):
+    result = classify(worldcat_record("1", [ISBN], holdings))
+    assert answers(result) == expected
+    assert result.harvard_holding_confirmed and result.holdings_complete
+    assert result.nli_holding_confirmed == (NLI in holdings)
+    assert result.other_libraries_count == (1 if YALE in holdings else 0)
+    assert "J9U" not in result.other_holding_institutions and "HUL" not in result.other_holding_institutions
+
+
+@pytest.mark.parametrize("holdings, nli, others", [
+    ([NLI], "Yes", "No"),
+    ([NLI, YALE], "Yes", "Yes"),
+    ([YALE], "No", "Yes"),
+])
+def test_harvard_not_confirmed_is_never_unique(holdings, nli, others):
+    """5. Columns follow the actual holdings; the category stays Manual review."""
+    result = classify(worldcat_record("1", [ISBN], holdings))
+    assert answers(result) == (nli, others, wc.REVIEW)
+    assert not result.harvard_holding_confirmed
+    assert result.reason.startswith("Harvard's holding is not confirmed")
+    row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: result}, HARVARD, NLI_SYMBOLS)
+    assert "Harvard: NOT confirmed" in row.notes.splitlines()
+    from spreadsheet_processor import _worldcat_fills
+    assert [f.fgColor.rgb[-6:] for f in _worldcat_fills(row)][1:] == ["FFF1CF", "FFF1CF"]  # review styling
+
+
+def test_several_nli_symbols_are_all_nli():
+    """6. Every configured NLI symbol counts as NLI, not as another library."""
+    data = worldcat_record("1", [ISBN], [HUL, NLI, ("J9X", "NLI branch")])
+    result = classify(data, nli=("J9U", "J9X"))
+    assert answers(result) == ("Yes", "No", wc.UNIQUE) and result.nli == ["J9U", "J9X"]
+    assert answers(classify(data)) == ("Yes", "Yes", wc.SHARED)  # J9X unlisted: another library
+
+
+def test_several_harvard_symbols_are_all_harvard():
+    data = worldcat_record("1", [ISBN], [HUL, ("HLS", "Harvard Law"), NLI])
+    assert answers(classify(data, symbols=("HUL", "HLS"))) == ("Yes", "No", wc.UNIQUE)
+
+
+def test_duplicate_symbols_counted_once():
+    """7. Repeated 948s (any case) do not inflate the counts."""
+    data = worldcat_record("1", [ISBN], [HUL, ("hul", "dup"), NLI, ("j9u", "dup"), YALE, YALE])
+    result = classify(data)
+    assert answers(result) == ("Yes", "Yes", wc.SHARED)
+    assert result.holding_count == 3 and result.other_libraries_count == 1
+    assert (result.harvard, result.nli, result.others) == (["HUL"], ["J9U"], ["YUS"])
+
+
+def test_worldcat_columns_ignore_the_independent_nli_search():
+    """8. NLI found (or failed) in the separate NLI search: WorldCat still says No."""
+    wb = _sheet()
+    sheet = wb["Books"]
+    rows = data_rows(sheet)
+    wcat = {ISBN: _result(worldcat_record("111", [ISBN], [HUL])),
+            "9780000000002": wc.classify("9780000000002", [], HARVARD)}
+    exported = []
+    for nli_result in (SearchResult(YES, [NliRecord("990001", "Origins", {ISBN}, ["NLI"])]),
+                       SearchResult(REVIEW, reason="Connection timeout", failed=True)):
+        wb = _sheet()
+        sheet = wb["Books"]
+        nli_rows, _ = process_sheet(sheet, rows, 2, lambda isbn: nli_result)
+        wc_rows, _ = process_worldcat_sheet(sheet, rows, 2, wcat.__getitem__, HARVARD)
+        output, _ = render_groups(wb, "Books", [nli_group(nli_rows), worldcat_group(wc_rows)])
+        ws = load_workbook(io.BytesIO(output))["Books"]
+        exported.append([[ws.cell(r, c).value for c in (3, 4, 5)] for r in (2, 3)])
+    assert exported[0] == exported[1]
+    assert exported[0][0][:2] == ["No", "No"]
+
+
+@pytest.mark.parametrize("data, expected", [
+    (worldcat_record("1", [ISBN], [HUL, NLI]) + worldcat_record("2", [ISBN], []),
+     ("Yes", "Review", wc.REVIEW)),                       # second record has no 948
+    (worldcat_record("1", [ISBN], [HUL, None]), ("Review", "Review", wc.REVIEW)),  # 948 without $c
+    (worldcat_record("1", [ISBN], [HUL, YALE, None]), ("Review", "Yes", wc.SHARED)),  # proof stands
+    (worldcat_record("1", [ISBN], []), ("Review", "Review", wc.REVIEW)),
+    (worldcat_record("1", ["9780306406157"], [HUL]), ("Review", "Review", wc.REVIEW)),  # related edition
+])
+def test_incomplete_or_ambiguous_is_review_never_no(data, expected):
+    """9. Unknown is never turned into No."""
+    result = classify(data)
+    assert answers(result) == expected
+    if result.other_libraries != "No":
+        assert result.other_libraries_count is None
+
+
+def test_failures_and_too_many_hits_are_review():
+    assert answers(wc.blocked("Connection timeout", failed=True)) == ("Review", "Review", wc.REVIEW)
+    result = scripted(ScriptedSession({ISBN: wc.MAX_RECORDS + 1})).search_isbn(ISBN)
+    assert answers(result) == ("Review", "Review", wc.REVIEW)
+    unretrieved = wc.classify(ISBN, records(worldcat_record("1", [ISBN], [HUL, NLI])), HARVARD,
+                              problems=["OCLC reported that the record is too large to send"])
+    assert answers(unretrieved) == ("Yes", "Review", wc.REVIEW)
+
+
+def test_nli_symbols_not_configured_is_safe():
+    """10. Without NLI symbols, a non-Harvard holder might be NLI: Review, never unique."""
+    for holdings in ([HUL, NLI], [HUL, YALE], [HUL, NLI, YALE]):
+        result = classify(worldcat_record("1", [ISBN], holdings), nli=())
+        assert answers(result) == ("Review", "Review", wc.REVIEW)
+        assert "NLI's OCLC symbol is not configured" in result.reason
+    # Harvard alone needs no NLI symbol to be sure: nobody else reports it.
+    assert answers(classify(worldcat_record("1", [ISBN], [HUL]), nli=())) == ("No", "No", wc.UNIQUE)
+
+
+def test_symbol_nli_is_not_the_national_library_of_israel():
+    """OCLC symbol "NLI" is Nobles County Library (Minnesota): another library."""
+    result = classify(worldcat_record("1", [ISBN], [HUL, ("NLI", "Nobles County Library")]))
+    assert answers(result) == ("No", "Yes", wc.SHARED) and result.others == ["NLI"]
+
+
+def test_lookalike_names_are_counted_as_other_libraries_and_flagged():
+    """An unlisted symbol counts as another library even if its name looks like Harvard or NLI."""
+    data = worldcat_record("1", [ISBN], [HUL, ("XYZ", "National Library of Israel annex"),
+                                         ("HLS", "Harvard Law School Libr")])
+    result = classify(data)
+    assert answers(result) == ("No", "Yes", wc.SHARED) and result.others == ["XYZ", "HLS"]
+    row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: result}, HARVARD, NLI_SYMBOLS)
+    assert ("Check: XYZ (National Library of Israel annex), HLS (Harvard Law School Libr) not a recognized "
+            "Harvard/NLI symbol; counted as another library") in row.notes.splitlines()
+
+
+def test_qualifying_unique_notes():
+    result = classify(worldcat_record("111", [ISBN], [HUL, NLI], title="Origins"))
+    row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: result}, HARVARD, NLI_SYMBOLS)
+    assert row.notes.splitlines() == [
+        "Origins (OCLC 111)", "Holding libraries: 2", "Harvard: confirmed (HUL)",
+        "NLI: reported in WorldCat (J9U)", "Other libraries: none reported",
+        "Qualifying unique: no libraries besides Harvard and NLI; other editions not checked"]
+
+
 # --- configuration and credentials -------------------------------------------
 
 def test_login_checks_format_without_echoing():
     config = wc.login(" 100123456 ", "s3cret")
     assert (config.authorization, config.password, config.harvard_symbols) == ("100123456", "s3cret", ("HUL",))
+    assert config.nli_symbols == ("J9U",)
     with pytest.raises(wc.LoginFormatError, match="Enter both"):
         wc.login("100123456", "")
     with pytest.raises(wc.LoginFormatError) as exc:
@@ -320,7 +466,7 @@ def test_end_to_end_read_only_session(fake_worldcat):
         first = client.search_isbn(ISBN)
         second = client.search_isbn("9780306406157")
         third = client.search_isbn("9780000000002")
-    assert first.status == wc.HARVARD_ONLY and [r.oclc_number for r in first.records] == ["111"]
+    assert first.status == wc.UNIQUE and [r.oclc_number for r in first.records] == ["111"]
     assert second.status == wc.SHARED and second.others == ["YUS"]
     assert third.status == wc.REVIEW and not third.failed and "No WorldCat record" in third.reason
     text = log()
@@ -396,7 +542,7 @@ def test_both_isbn_forms_searched_and_deduplicated():
     session = ScriptedSession({ISBN: 1, "0299284948": 1}, [record])
     result = scripted(session).search_isbn(ISBN)
     assert session.searched == [ISBN, "0299284948"]
-    assert result.status == wc.HARVARD_ONLY                 # same OCLC number counted once
+    assert result.status == wc.UNIQUE                 # same OCLC number counted once
 
 
 def test_too_many_hits_is_review_not_failure():
@@ -419,11 +565,12 @@ def _result(data, symbols=HARVARD):
 def test_row_notes_and_link():
     result = _result(worldcat_record("111", [ISBN], [HUL, YALE], title="Origins"))
     row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: result}, HARVARD)
-    assert row.status == wc.SHARED
+    assert (row.status, row.nli_in_worldcat, row.other_libraries) == (wc.SHARED, "No", "Yes")
     assert row.url == "https://search.worldcat.org/title/111"
     assert row.notes.splitlines() == ["Origins (OCLC 111)", "Holding libraries: 2",
-                                      "Harvard holding verified (HUL)",
-                                      "Also held by 1: YUS (Yale Univ Libr)"]
+                                      "Harvard: confirmed (HUL)",
+                                      "NLI: not reported in WorldCat",
+                                      "Other libraries (1): YUS (Yale Univ Libr)"]
 
 
 def test_row_notes_keep_every_matching_record():
@@ -434,11 +581,12 @@ def test_row_notes_keep_every_matching_record():
     assert row.url == "https://search.worldcat.org/title/2"   # the record Harvard is on
     assert row.notes.splitlines() == [
         "2 WorldCat records list this ISBN:",
-        "OCLC 1: Dup (1 holding library; Harvard: no)",
-        "OCLC 2: Print (1 holding library; Harvard: yes)",
+        "OCLC 1: Dup (1 holding library; Harvard: no; NLI: no)",
+        "OCLC 2: Print (1 holding library; Harvard: yes; NLI: no)",
         "Holding libraries: 2 (all records combined)",
-        "Harvard holding verified (HUL)",
-        "Also held by 1: YUS (Yale Univ Libr)",
+        "Harvard: confirmed (HUL)",
+        "NLI: not reported in WorldCat",
+        "Other libraries (1): YUS (Yale Univ Libr)",
     ]
 
 
@@ -446,22 +594,26 @@ def test_review_notes_lead_with_the_reason():
     row = wc.combine_row(RowPlan([ISBN], False, ISBN),
                          {ISBN: _result(worldcat_record("1", [ISBN], [YALE], title="T"))}, HARVARD)
     assert row.status == wc.REVIEW
-    assert row.notes.splitlines()[:2] == ["No recognized Harvard symbol (HUL) among the 1 holding institution(s)",
-                                          "T (OCLC 1)"]
+    lines = row.notes.splitlines()
+    assert lines[0].startswith("Harvard's holding is not confirmed: no recognized Harvard symbol (HUL) "
+                               "among the 1 holding institution(s)")
+    assert lines[1:] == ["T (OCLC 1)", "Holding libraries: 1", "Harvard: NOT confirmed",
+                         "NLI: not reported in WorldCat", "Other libraries (1): YUS (Yale Univ Libr)"]
+    assert (row.nli_in_worldcat, row.other_libraries) == ("No", "Yes")
 
 
 def test_row_with_two_isbns_is_pooled():
     other = "9780306406157"
     plan = RowPlan([ISBN, other], False, "x")
     unique = _result(worldcat_record("1", [ISBN, other], [HUL]))
-    assert wc.combine_row(plan, {ISBN: unique, other: unique}, HARVARD).status == wc.HARVARD_ONLY
+    assert wc.combine_row(plan, {ISBN: unique, other: unique}, HARVARD).status == wc.UNIQUE
     elsewhere = wc.classify(other, records(worldcat_record("2", [other], [YALE])), HARVARD)
     assert wc.combine_row(plan, {ISBN: unique, other: elsewhere}, HARVARD).status == wc.SHARED
     failed = wc.blocked("Connection timeout", failed=True)
     partial = wc.combine_row(plan, {ISBN: unique, other: failed}, HARVARD)
     assert partial.status == wc.REVIEW and f"ISBN {other}: Connection timeout" in partial.notes
     nothing = wc.classify(other, [], HARVARD)
-    assert wc.combine_row(plan, {ISBN: unique, other: nothing}, HARVARD).status == wc.HARVARD_ONLY
+    assert wc.combine_row(plan, {ISBN: unique, other: nothing}, HARVARD).status == wc.UNIQUE
     none = wc.combine_row(plan, {ISBN: nothing, other: nothing}, HARVARD)
     assert none.status == wc.REVIEW and none.notes == "No WorldCat record found for these ISBNs"
 
@@ -471,11 +623,19 @@ def test_missing_and_invalid_isbns():
     assert wc.combine_row(RowPlan([], True, "123"), {}, HARVARD).status == wc.REVIEW
 
 
-def test_summary_uses_explicit_denominator():
-    counts = {wc.HARVARD_ONLY: 2, wc.SHARED: 3, wc.REVIEW: 5}
-    assert wc.summary_rows(counts, 10) == [("Harvard only", 2, 0.2), ("Shared holdings", 3, 0.3),
-                                           ("Manual review", 5, 0.5)]
-    assert wc.summary_rows({}, 0)[0] == ("Harvard only", 0, 0.0)
+def test_summary_categories_are_exclusive_and_nli_is_separate():
+    def row(status, nli):
+        return wc.WorldCatRow(status, nli, "No", "")
+    rows = ([row(wc.UNIQUE, "Yes")] + [row(wc.UNIQUE, "No")] + [row(wc.SHARED, "Yes")] * 3
+            + [row(wc.REVIEW, "Review")] * 4 + [row(wc.REVIEW, "Yes")])
+    total, categories, nli = wc.summary(rows)
+    assert total == 10
+    assert categories == [("Qualifying unique", 2, 0.2), ("Shared holdings", 3, 0.3),
+                          ("Manual review", 5, 0.5)]
+    assert sum(n for _, n, _ in categories) == total
+    assert nli == (5, 0.5)                                  # overlaps the categories
+    assert wc.summary([]) == (0, [("Qualifying unique", 0, 0.0), ("Shared holdings", 0, 0.0),
+                                  ("Manual review", 0, 0.0)], (0, 0.0))
 
 
 def _sheet():
@@ -501,20 +661,23 @@ def test_combined_export_keeps_both_catalogs():
     assert stopped is None
     output, (nli_counts, wc_counts) = render_groups(wb, "Books", [nli_group(nli_rows), worldcat_group(wc_rows)])
     ws = load_workbook(io.BytesIO(output))["Books"]
-    assert [ws.cell(1, c).value for c in range(1, 7)] == [
-        "NLI Match", "NLI Notes", "WorldCat Status", "WorldCat Notes", "Title", "ISBN"]
-    assert [ws.cell(2, c).value for c in (1, 3, 5, 6)] == [YES, wc.HARVARD_ONLY, "Unique", ISBN]
-    assert "Holding libraries: 1" in ws.cell(2, 4).value
-    assert [ws.cell(3, c).value for c in (1, 2, 3, 4)] == [NO, None, wc.REVIEW,
-                                                          "No WorldCat record found for this ISBN"]
-    assert ws.cell(2, 4).hyperlink.target == "https://search.worldcat.org/title/111"
+    assert [ws.cell(1, c).value for c in range(1, 8)] == [
+        "NLI Match", "NLI Notes", "WorldCat NLI Match", "WorldCat Other Libraries",
+        "WorldCat Notes", "Title", "ISBN"]
+    # The independent NLI search found the book; WorldCat does not report NLI: still "No".
+    assert [ws.cell(2, c).value for c in (1, 3, 4, 6, 7)] == [YES, "No", "No", "Unique", ISBN]
+    assert "Holding libraries: 1" in ws.cell(2, 5).value
+    assert [ws.cell(3, c).value for c in (1, 2, 3, 4, 5)] == [NO, None, "Review", "Review",
+                                                             "No WorldCat record found for this ISBN"]
+    assert ws.cell(2, 5).hyperlink.target == "https://search.worldcat.org/title/111"
     assert ws.cell(2, 2).hyperlink.target.endswith("NNL_ALEPH990001/NLI")
+    assert ws.cell(1, 4).alignment.wrap_text and not ws.cell(1, 1).alignment.wrap_text
     # Each catalog colors only its own columns; the input columns keep no fill.
-    assert ws.cell(3, 1).fill.fgColor.rgb.endswith("F7D9D9")        # NLI No: red
-    assert ws.cell(3, 3).fill.fgColor.rgb.endswith("FFF0BD")        # WorldCat review: yellow
-    assert ws.cell(2, 3).fill.fgColor.rgb.endswith("DDF1D8")        # Harvard only: green
-    assert ws.cell(2, 5).fill.fill_type is None
-    assert nli_counts == {YES: 1, NO: 1} and wc_counts == {wc.HARVARD_ONLY: 1, wc.REVIEW: 1}
+    assert ws.cell(3, 1).fill.fgColor.rgb.endswith("F7D9D9")        # NLI No: red (unchanged)
+    assert [ws.cell(2, c).fill.fgColor.rgb[-6:] for c in (3, 4, 5)] == ["ECEFF2", "FCE4E4", "FCE4E4"]
+    assert [ws.cell(3, c).fill.fgColor.rgb[-6:] for c in (3, 4, 5)] == ["FFF1CF"] * 3
+    assert ws.cell(2, 6).fill.fill_type is None
+    assert nli_counts == {YES: 1, NO: 1} and wc_counts == {wc.UNIQUE: 1, wc.REVIEW: 1}
 
 
 def test_worldcat_only_export_colors_only_new_columns():
@@ -526,8 +689,9 @@ def test_worldcat_only_export_colors_only_new_columns():
     wc_rows, _ = process_worldcat_sheet(sheet, rows, 2, wcat.__getitem__, HARVARD)
     output, _ = render_groups(wb, "Books", [worldcat_group(wc_rows)])
     ws = load_workbook(io.BytesIO(output))["Books"]
-    assert ws.max_column == 4 and ws.cell(1, 3).value == "Title"
-    assert ws.cell(2, 1).fill.fgColor.rgb.endswith("F7D9D9")        # shared: red
-    assert ws.cell(3, 2).fill.fgColor.rgb.endswith("FFF0BD")        # review: yellow
-    assert all(ws.cell(r, c).fill.fill_type is None for r in (2, 3) for c in (3, 4))
-    assert ws.cell(3, 2).value.startswith("Connection timeout")
+    assert ws.max_column == 5 and ws.cell(1, 4).value == "Title"
+    assert [ws.cell(2, c).value for c in (1, 2)] == ["No", "Yes"]
+    assert [ws.cell(2, c).fill.fgColor.rgb[-6:] for c in (1, 2, 3)] == ["ECEFF2", "DCF3E5", "DCF3E5"]
+    assert [ws.cell(3, c).fill.fgColor.rgb[-6:] for c in (1, 2, 3)] == ["FFF1CF"] * 3
+    assert all(ws.cell(r, c).fill.fill_type is None for r in (2, 3) for c in (4, 5))
+    assert ws.cell(3, 3).value.startswith("Connection timeout")

@@ -1,5 +1,5 @@
 """Library Catalog ISBN Search: is a book held by the National Library of
-Israel, and is Harvard the only WorldCat holder of its record?
+Israel, and does any library besides Harvard and NLI report it in WorldCat?
 """
 
 import hashlib
@@ -14,7 +14,7 @@ from openpyxl.utils import get_column_letter
 import worldcat_z3950 as wc
 from nli_client import NO, REVIEW, YES, NliClient, SearchError, YazNotFoundError, find_yaz_client
 from spreadsheet_processor import (
-    ImportErrorMessage, column_options, data_rows, has_formulas, nli_group, plan_rows,
+    OUTPUT_HEADERS, WORLDCAT_HEADERS, ImportErrorMessage, column_options, data_rows, has_formulas, nli_group, plan_rows,
     process_sheet, process_worldcat_sheet, read_input, render_groups, worldcat_group,
 )
 
@@ -50,8 +50,8 @@ MAX_LOGIN_ATTEMPTS = 3
 
 
 def title_case(status):
-    """On screen, statuses read as titles ("Harvard Only"); the spreadsheet
-    keeps the stored wording ("Harvard only")."""
+    """On screen, statuses read as titles ("Qualifying Unique"); the
+    spreadsheet keeps the stored wording ("Manual review")."""
     return status.title()
 
 
@@ -62,15 +62,17 @@ if not hasattr(st, "dialog"):  # e.g. an older Streamlit from Anaconda instead o
     st.stop()
 st.title("Library Catalog ISBN Search")
 st.write("Upload a book list, select its ISBN column, and download a copy showing which books are "
-         "held by the National Library of Israel and/or whether Harvard is the only library "
-         "reporting a holding on the matching OCLC WorldCat record.")
+         "held by the National Library of Israel and/or whether any library besides Harvard and NLI "
+         "reports a holding on the matching OCLC WorldCat record.")
 
 choice = st.radio("Catalogs to search", list(CATALOGS), index=0, horizontal=True)
 catalogs = CATALOGS[choice]
 if "NLI" in catalogs:
     st.caption("NLI: green = yes, NLI has it · red = no match found · yellow = manual review")
 if "WorldCat" in catalogs:
-    st.caption("WorldCat: green = Harvard only · red = shared holdings · yellow = manual review")
+    st.caption("WorldCat NLI Match: blue = yes · gray = no · yellow = review")
+    st.caption("WorldCat Other Libraries (excl. Harvard & NLI): green = yes, shared · red = no, qualifying unique · "
+               "yellow = review (including Harvard not confirmed)")
 
 try:
     yaz_path = find_yaz_client()
@@ -85,7 +87,8 @@ if "WorldCat" in catalogs:
 # after an interruption does not search the same ISBNs again. (Results only:
 # no login details are ever kept here.)
 cache = st.session_state.setdefault("isbn_cache", {})
-worldcat_cache = st.session_state.setdefault("worldcat_cache", {}).setdefault(wc.HARVARD_SYMBOLS, {})
+worldcat_cache = st.session_state.setdefault("worldcat_cache", {}).setdefault(
+    (wc.HARVARD_SYMBOLS, wc.NLI_SYMBOLS), {})
 
 # ---------------------------------------------------------------------------
 uploaded = st.file_uploader("Book spreadsheet (.xlsx or .csv)", type=["xlsx", "csv"])
@@ -156,13 +159,14 @@ for name in catalogs:
     if already:
         st.caption(f"{already} of these ISBNs were already searched in {name} in this session and "
                    "will not be searched again.")
-inserted = 2 * len(catalogs)  # two columns per catalog
+inserted = sum(len(OUTPUT_HEADERS if name == "NLI" else WORLDCAT_HEADERS) for name in catalogs)
 if has_formulas(sheet):
     st.warning(f"This worksheet contains Excel formulas. {inserted} columns are inserted at the left, and "
                "formulas are not rewritten, so cell references in them may point to the wrong column "
                "in the downloaded copy. Consider uploading a copy with values only.")
 
-signature = (file_hash, encoding, delimiter, sheet_name, header_row, isbn_col, catalogs, wc.HARVARD_SYMBOLS)
+signature = (file_hash, encoding, delimiter, sheet_name, header_row, isbn_col, catalogs, wc.HARVARD_SYMBOLS,
+             wc.NLI_SYMBOLS)
 if st.session_state.get("result_signature") != signature:
     st.session_state.pop("completed", None)
 
@@ -204,7 +208,7 @@ def run_search(worldcat_client=None):
     def on_status(message):
         status_text.info(message)
 
-    groups, stopped, preview_columns = [], [], {}
+    groups, stopped, preview_columns, worldcat_summary = [], [], {}, None
     try:
         for step, name in enumerate(catalogs, 1):
             if len(catalogs) > 1:
@@ -224,10 +228,11 @@ def run_search(worldcat_client=None):
                 worldcat_client.status_callback = on_status
                 row_results, halted = process_worldcat_sheet(
                     sheet, rows, isbn_col, worldcat_client.search_isbn, wc.HARVARD_SYMBOLS,
-                    cache=worldcat_cache, progress=make_progress(to_search))
+                    cache=worldcat_cache, progress=make_progress(to_search), nli_symbols=wc.NLI_SYMBOLS)
                 groups.append(worldcat_group(row_results))
+                worldcat_summary = wc.summary(row_results.values())
                 preview_columns["WorldCat"] = {
-                    row: {"WorldCat Status": title_case(r.status), "WorldCat Notes": r.notes}
+                    row: dict(zip(WORLDCAT_HEADERS, (r.nli_in_worldcat, r.other_libraries, r.notes)))
                     for row, r in row_results.items()}
             if halted:
                 stopped.append(halted)
@@ -252,7 +257,8 @@ def run_search(worldcat_client=None):
                for row in sorted(plans)]
     st.session_state["result_signature"] = signature
     st.session_state["completed"] = dict(output=output, counts=counts, preview=preview, stopped=stopped,
-                                         elapsed=elapsed, catalogs=catalogs, total=len(plans))
+                                         elapsed=elapsed, catalogs=catalogs, total=len(plans),
+                                         worldcat_summary=worldcat_summary)
     return True
 
 
@@ -361,18 +367,22 @@ if completed:
                 column.caption(f"{counts.get(key, 0) / total:.0%}")
     if "WorldCat" in completed["counts"]:
         st.subheader("WorldCat holdings summary")
-        total = completed["total"]
-        groups = wc.summary_rows(completed["counts"]["WorldCat"], total)
-        st.write(f"**{total}** {'book' if total == 1 else 'books'} processed (every book row in the list; "
-                 "all percentages below use this number as the denominator).")
+        total, groups, (nli_count, nli_share) = completed["worldcat_summary"]
+        st.write(f"**{total}** {'book' if total == 1 else 'books'} searched in WorldCat (every book row in "
+                 "the list; all percentages below use this number as the denominator).")
         for column, (label, n, share) in zip(st.columns(len(groups)), groups):
             column.metric(title_case(label), n)
             column.caption(f"{share:.0%}")
+        st.write(f"**NLI reported in WorldCat:** {nli_count} of {total} "
+                 f"{'book' if total == 1 else 'books'} ({nli_share:.0%}). Counted separately: these books "
+                 "are also in one of the three groups above.")
         st.caption("WorldCat results combine the holdings of every record that lists the book's ISBN; "
                    "other editions of the work are not checked.")
-        st.caption("“Harvard Only” means no other institution reports a holding on any WorldCat record "
-                   "that lists the book's ISBN. Other editions of the work may be held elsewhere, and one "
-                   "holding does not mean only one physical copy exists.")
+        st.caption("“Qualifying Unique” means Harvard's holding is confirmed and no institution other than "
+                   "Harvard and NLI reports a holding on any WorldCat record that lists the book's ISBN. "
+                   "Other editions of the work may be held elsewhere, and one holding does not mean only "
+                   "one physical copy exists. “Manual Review” includes books whose Harvard holding is "
+                   "not confirmed.")
     st.dataframe(completed["preview"], hide_index=True)
     st.download_button("Download Excel file", data=completed["output"],
                        file_name=f"{FILE_PREFIXES[completed['catalogs']]}_{Path(uploaded.name).stem}.xlsx",

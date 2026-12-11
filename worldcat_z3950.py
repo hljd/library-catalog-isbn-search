@@ -3,8 +3,16 @@
 Purpose
 -------
 Every book on the uploaded list is expected to be held by Harvard. For each
-ISBN we ask: on the matching WorldCat bibliographic record, is Harvard the
-only institution reporting a holding?
+ISBN we ask, from the holdings WorldCat reports on the matching
+bibliographic record(s):
+
+* WorldCat NLI Match: does the National Library of Israel report a holding?
+* Other libraries: does any institution other than Harvard and NLI?
+
+A book is a *qualifying unique holding* (our project's operational
+definition, not a claim about copies worldwide) when Harvard's holding is
+confirmed and the complete holdings show no institution other than Harvard
+and/or NLI.
 
 How it works
 ------------
@@ -17,6 +25,7 @@ How it works
 * Records are requested as USMARC with element set ``FA`` ("all holdings").
   OCLC then lists one MARC 948 field per holding institution:
   $a country, $b state/province, $c OCLC symbol, $d institution name.
+  Institutions are told apart by symbol ($c) only, never by name.
 * Each hit is retrieved separately (``show N``), so one oversized or broken
   record cannot hide the others, and is flagged instead of being guessed at.
 
@@ -29,15 +38,17 @@ another command raises an error before anything reaches OCLC.
 What a result means
 -------------------
 Holdings are pooled across every WorldCat record that lists the ISBN (and,
-for a cell with several ISBNs, across all of them). Three results:
+for a cell with several ISBNs, across all of them). Each of the two questions
+is answered Yes, No or Review: "Yes" needs only proof (the symbol is
+reported); "No" needs complete, reliable holdings; anything else is Review.
+Unknown is never turned into No.
 
-* Harvard only     -- every reported holder is one of HARVARD_SYMBOLS.
-* Shared holdings  -- Harvard and at least one other institution are reported.
-* Manual Review    -- anything else; the reason is given in the notes.
-
-This is about the records for this ISBN, not every edition of the work, and
-one holding institution does not mean one physical copy. Missing or
-incomplete holdings are never read as zero holdings.
+The summary category (`status`) is Qualifying unique, Shared holdings or
+Manual review (see `evaluate`). This is about the records for this ISBN, not
+every edition of the work, and one holding institution does not mean one
+physical copy. Missing or incomplete holdings are never read as zero holdings.
+NLI's absence from WorldCat says nothing about NLI's own catalog, which the
+separate NLI search checks.
 """
 import logging
 import os
@@ -75,11 +86,27 @@ RECORD_URL = "https://search.worldcat.org/title/{}"
 # other symbols here once the list is confirmed, e.g. ("HUL", "HLS").
 HARVARD_SYMBOLS = ("HUL",)
 
-# Classifications (labels appear in the exported spreadsheet).
-HARVARD_ONLY = "Harvard only"
-SHARED = "Shared holdings"
-REVIEW = "Manual review"   # same wording as the NLI search
-STATUSES = (HARVARD_ONLY, SHARED, REVIEW)
+# OCLC institution symbols that count as the National Library of Israel.
+# J9U is listed for "National Library of Israel, Jerusalem" in OCLC's
+# directory of members (oclc.org/en/contacts/libraries.html), and is also
+# NLI's code in VIAF. Note that the symbol "NLI" belongs to a different
+# library (Nobles County Library, Minnesota), so it must NOT be added here.
+# Add any other verified NLI symbols. If this is left empty, NLI cannot be
+# told apart from other libraries, and affected books go to Manual review.
+NLI_SYMBOLS = ("J9U",)
+
+# Answers in the two Yes/No/Review columns.
+YES, NO, UNSURE = "Yes", "No", "Review"
+
+# Summary categories (mutually exclusive; not exported as a column).
+UNIQUE = "Qualifying unique"   # Harvard confirmed; only Harvard and/or NLI
+SHARED = "Shared holdings"     # Harvard confirmed; another library too
+REVIEW = "Manual review"       # anything else; the reason is in the notes
+CATEGORIES = (UNIQUE, SHARED, REVIEW)
+
+# Names that suggest Harvard or NLI. Used only to add a "check this symbol"
+# note: an unlisted symbol is always counted as another library.
+LOOKALIKE_NAMES = re.compile(r"harvard|national\s+library\s+of\s+israel|jewish\s+national", re.I)
 
 # The only yaz-client commands this module may send. Nothing here can
 # modify WorldCat: no "update", "itemorder", "xmles" or "adm-*" commands.
@@ -107,14 +134,15 @@ class WorldCatConfig:
     authorization: str = field(repr=False)
     password: str = field(repr=False)
     harvard_symbols: tuple = HARVARD_SYMBOLS
+    nli_symbols: tuple = NLI_SYMBOLS
 
     def __str__(self):  # never reveal credentials, even by accident
-        return f"WorldCatConfig(harvard_symbols={self.harvard_symbols})"
+        return f"WorldCatConfig(harvard_symbols={self.harvard_symbols}, nli_symbols={self.nli_symbols})"
 
     __repr__ = __str__
 
 
-def login(authorization, password, harvard_symbols=HARVARD_SYMBOLS):
+def login(authorization, password, harvard_symbols=HARVARD_SYMBOLS, nli_symbols=NLI_SYMBOLS):
     """Build the settings for one search from what staff typed.
 
     Only the format is checked here; OCLC checks the login itself when
@@ -126,7 +154,7 @@ def login(authorization, password, harvard_symbols=HARVARD_SYMBOLS):
     if any(ch.isspace() for ch in authorization + password):
         # yaz-client separates the login fields with spaces.
         raise LoginFormatError("The authorization and password cannot contain spaces.")
-    return WorldCatConfig(authorization, password, tuple(harvard_symbols))
+    return WorldCatConfig(authorization, password, tuple(harvard_symbols), tuple(nli_symbols))
 
 
 # --------------------------------------------------------------------------
@@ -241,16 +269,37 @@ def records_from_bytes(data):
 
 @dataclass
 class WorldCatResult:
-    status: str
+    status: str                                    # UNIQUE / SHARED / REVIEW
     records: list = field(default_factory=list)    # records listing the ISBN (020 $a)
     unmatched: list = field(default_factory=list)  # records returned that do not list it
     problems: list = field(default_factory=list)   # hits that could not be retrieved or read
     harvard: list = field(default_factory=list)    # Harvard symbols reported (pooled)
-    others: list = field(default_factory=list)     # other symbols reported (pooled)
+    nli: list = field(default_factory=list)        # NLI symbols reported (pooled)
+    others: list = field(default_factory=list)     # all other symbols reported (pooled)
     holding_count: int | None = None               # distinct symbols; None if unknown
-    reason: str = ""                               # why Manual Review
+    nli_in_worldcat: str = UNSURE                  # column "WorldCat NLI Match"
+    other_libraries: str = UNSURE                  # column "WorldCat Other Libraries"
+    holdings_complete: bool = False                # every holding read, nothing failed
+    reason: str = ""                               # why Manual review
     blocker: str = ""      # the search itself was not completed (failure, too many hits)
     failed: bool = False   # the search failed: retry later, never cache
+
+    @property
+    def harvard_holding_confirmed(self):
+        return bool(self.harvard)
+
+    @property
+    def nli_holding_confirmed(self):
+        return bool(self.nli)
+
+    @property
+    def other_holding_institutions(self):
+        return list(self.others)
+
+    @property
+    def other_libraries_count(self):
+        """Distinct other libraries, or None if that number is not reliable."""
+        return len(self.others) if self.holdings_complete and self.other_libraries != UNSURE else None
 
 
 def _unreadable(record):
@@ -265,26 +314,59 @@ def _unreadable(record):
     return ""
 
 
-def evaluate(records, harvard_symbols, unmatched=(), problems=(), blockers=(), isbn_count=1):
-    """Pool the holdings of `records` and decide Harvard only / Shared / Manual Review.
+def _symbols(values):
+    return {str(v).strip().upper() for v in values if str(v).strip()}
 
-    * Shared holdings needs only proof: Harvard plus one other institution
-      somewhere in the pooled holdings. Nothing else can undo that.
-    * Harvard only needs completeness: every record's holdings read in full,
-      no unretrievable hits, no failed searches -- and only Harvard symbols.
-    * Everything else is Manual Review, with the reason.
+
+def evaluate(records, harvard_symbols, nli_symbols=NLI_SYMBOLS, unmatched=(), problems=(),
+             blockers=(), isbn_count=1):
+    """Pool the holdings of `records` and answer the two columns.
+
+    Each holding symbol is Harvard (`harvard_symbols`), else NLI
+    (`nli_symbols`), else another library. For each column, "Yes" needs only
+    proof (such a symbol is reported, even if other holdings could not be
+    read); "No" needs completeness (every record's holdings read in full, no
+    unretrievable hits, no failed searches) and, for a non-Harvard holder,
+    knowing which symbols are NLI's. Anything else is "Review".
+
+    Category (`status`):
+    * Qualifying unique -- Harvard confirmed and Other libraries is "No".
+    * Shared holdings   -- Harvard confirmed and Other libraries is "Yes".
+    * Manual review     -- everything else (including Harvard not
+      confirmed), with the reason.
     """
-    harvard_set = {s.upper() for s in harvard_symbols}
+    harvard_set, nli_set = _symbols(harvard_symbols), _symbols(nli_symbols)
+    nli_set -= harvard_set
     pooled = list(dict.fromkeys(s for r in records for s in r.symbols))
     harvard = [s for s in pooled if s in harvard_set]
-    others = [s for s in pooled if s not in harvard_set]
+    nli = [s for s in pooled if s in nli_set]
+    others = [s for s in pooled if s not in harvard_set and s not in nli_set]
     unreadable = [why for why in map(_unreadable, records) if why]
     complete = bool(records) and not unreadable and not problems and not blockers
+    # Without NLI symbols, any non-Harvard holder might be NLI.
+    sortable = bool(nli_set) or not others
+
+    if nli:
+        nli_answer = YES
+    elif complete and sortable:
+        nli_answer = NO
+    else:
+        nli_answer = UNSURE
+    if others and nli_set:
+        other_answer = YES
+    elif complete and not others:
+        other_answer = NO
+    else:
+        other_answer = UNSURE
+
     result = WorldCatResult(REVIEW, list(records), list(unmatched), list(dict.fromkeys(problems)),
-                            harvard, others, len(pooled) if complete else None)
+                            harvard, nli, others, len(pooled) if complete else None,
+                            nli_answer, other_answer, complete)
     these = "this ISBN" if isbn_count == 1 else "these ISBNs"
-    if harvard and others:
+    if harvard and other_answer == YES:
         result.status = SHARED
+    elif harvard and other_answer == NO:
+        result.status = UNIQUE
     elif blockers:
         result.reason = "; ".join(blockers)
     elif problems:
@@ -297,14 +379,16 @@ def evaluate(records, harvard_symbols, unmatched=(), problems=(), blockers=(), i
     elif unreadable:
         result.reason = "Holdings could not be fully read: " + "; ".join(unreadable)
     elif not harvard:
-        result.reason = (f"No recognized Harvard symbol ({', '.join(harvard_symbols)}) among the "
-                         f"{len(others)} holding institution(s)")
-    else:
-        result.status = HARVARD_ONLY
+        result.reason = (f"Harvard's holding is not confirmed: no recognized Harvard symbol "
+                         f"({', '.join(harvard_symbols)}) among the {len(pooled)} holding institution(s), "
+                         "so this is not a qualifying unique holding")
+    else:  # Harvard confirmed, complete, but NLI's symbols are unknown
+        result.reason = (f"NLI's OCLC symbol is not configured (NLI_SYMBOLS), so the {len(others)} "
+                         "non-Harvard holding institution(s) cannot be sorted into NLI and other libraries")
     return result
 
 
-def classify(isbn, records, harvard_symbols, problems=()):
+def classify(isbn, records, harvard_symbols, problems=(), nli_symbols=NLI_SYMBOLS):
     """Classify one ISBN from the records retrieved for it.
 
     Only records listing the ISBN (or its ISBN-10/13 form) in their own ISBN
@@ -313,7 +397,7 @@ def classify(isbn, records, harvard_symbols, problems=()):
     """
     matching = [r for r in records if any(equivalent(isbn, x) for x in r.isbns)]
     unmatched = [r for r in records if r not in matching]
-    return evaluate(matching, harvard_symbols, unmatched, problems)
+    return evaluate(matching, harvard_symbols, nli_symbols, unmatched, problems)
 
 
 def blocked(reason, failed=False):
@@ -515,7 +599,8 @@ class WorldCatClient:
             return blocked(str(exc), failed=True)
         except SearchError as exc:
             return blocked(str(exc).rstrip("."), failed=True)
-        return classify(isbn, list(records.values()), self.config.harvard_symbols, problems)
+        return classify(isbn, list(records.values()), self.config.harvard_symbols, problems,
+                        self.config.nli_symbols)
 
 
 # --------------------------------------------------------------------------
@@ -524,7 +609,9 @@ class WorldCatClient:
 
 @dataclass
 class WorldCatRow:
-    status: str
+    status: str            # category: UNIQUE / SHARED / REVIEW (summary and coloring)
+    nli_in_worldcat: str   # YES / NO / UNSURE
+    other_libraries: str   # YES / NO / UNSURE
     notes: str
     url: str | None = None
 
@@ -533,39 +620,46 @@ def _short(title):
     return title if len(title) <= MAX_TITLE_LENGTH else title[:MAX_TITLE_LENGTH - 1].rstrip() + "…"
 
 
-def _institutions(records, symbols):
+def _names(records):
     names = {}
     for record in records:
         for holding in record.holdings:
             if holding.name:
                 names.setdefault(holding.symbol, holding.name)
+    return names
+
+
+def _institutions(records, symbols, named=MAX_NAMED_OTHERS):
+    names = _names(records)
     parts = []
     for i, symbol in enumerate(symbols[:MAX_LISTED_OTHERS]):
-        name = names.get(symbol) if i < MAX_NAMED_OTHERS else ""
+        name = names.get(symbol) if i < named else ""
         parts.append(f"{symbol} ({name})" if name else symbol)
     if len(symbols) > MAX_LISTED_OTHERS:
         parts.append(f"+{len(symbols) - MAX_LISTED_OTHERS} more")
     return ", ".join(parts)
 
 
-def _record_line(record, harvard_symbols):
+def _record_line(record, harvard_symbols, nli_symbols):
     if _unreadable(record):
         holdings = "holdings not fully read"
     else:
-        count = len(record.symbols)
-        held = "yes" if set(harvard_symbols) & set(record.symbols) else "no"
-        holdings = f"{count} holding {'library' if count == 1 else 'libraries'}; Harvard: {held}"
+        count, held = len(record.symbols), set(record.symbols)
+        harvard = "yes" if _symbols(harvard_symbols) & held else "no"
+        holdings = f"{count} holding {'library' if count == 1 else 'libraries'}; Harvard: {harvard}"
+        if nli_symbols:
+            holdings += f"; NLI: {'yes' if _symbols(nli_symbols) & held else 'no'}"
     return f"OCLC {record.oclc_number or '?'}: {_short(record.title)} ({holdings})"
 
 
-def _record_lines(records, harvard_symbols):
-    lines = [_record_line(r, harvard_symbols) for r in records[:MAX_LISTED_CANDIDATES]]
+def _record_lines(records, harvard_symbols, nli_symbols):
+    lines = [_record_line(r, harvard_symbols, nli_symbols) for r in records[:MAX_LISTED_CANDIDATES]]
     if len(records) > MAX_LISTED_CANDIDATES:
         lines.append(f"(+{len(records) - MAX_LISTED_CANDIDATES} more WorldCat records)")
     return lines
 
 
-def result_notes(result, harvard_symbols):
+def result_notes(result, harvard_symbols, nli_symbols=NLI_SYMBOLS):
     """A concise, staff-readable explanation of a (pooled) result."""
     lines = []
     if result.status == REVIEW:
@@ -575,18 +669,35 @@ def result_notes(result, harvard_symbols):
         lines.append(f"{_short(records[0].title)} (OCLC {records[0].oclc_number})")
     elif records:
         lines.append(f"{len(records)} WorldCat records list this ISBN:")
-        lines += _record_lines(records, harvard_symbols)
+        lines += _record_lines(records, harvard_symbols, nli_symbols)
     elif result.unmatched:
-        lines += _record_lines(result.unmatched, harvard_symbols)
-    if result.holding_count is not None and result.status != REVIEW:
+        lines += _record_lines(result.unmatched, harvard_symbols, nli_symbols)
+    if not records:
+        return lines  # nothing was matched: no holdings to report
+    if result.holding_count is not None:
         lines.append(f"Holding libraries: {result.holding_count}"
                      + (" (all records combined)" if len(records) > 1 else ""))
-    if result.status == HARVARD_ONLY:
-        lines += [f"Harvard holding verified ({', '.join(result.harvard)}); no other institution reported",
-                  "Other editions not checked"]
-    elif result.status == SHARED:
-        lines += [f"Harvard holding verified ({', '.join(result.harvard)})",
-                  f"Also held by {len(result.others)}: {_institutions(records, result.others)}"]
+    lines.append(f"Harvard: confirmed ({', '.join(result.harvard)})" if result.harvard
+                 else "Harvard: NOT confirmed")
+    if result.nli_in_worldcat == YES:
+        lines.append(f"NLI: reported in WorldCat ({', '.join(result.nli)})")
+    elif result.nli_in_worldcat == NO:
+        lines.append("NLI: not reported in WorldCat")
+    if result.other_libraries == YES:
+        count = f"{len(result.others)}" + ("" if result.holdings_complete else " or more")
+        lines.append(f"Other libraries ({count}): {_institutions(records, result.others)}")
+    elif result.other_libraries == NO:
+        lines.append("Other libraries: none reported")
+    elif result.others:  # reported, but cannot be sorted (NLI symbols unknown)
+        lines.append(f"Non-Harvard holders: {_institutions(records, result.others)}")
+    names = _names(records)
+    lookalikes = [s for s in result.others if LOOKALIKE_NAMES.search(names.get(s, ""))]
+    if lookalikes:
+        lines.append(f"Check: {_institutions(records, lookalikes, named=len(lookalikes))} "
+                     "not a recognized Harvard/NLI symbol; counted as another library")
+    if result.status == UNIQUE:
+        lines.append("Qualifying unique: no libraries besides Harvard"
+                     + (" and NLI" if result.nli else "") + "; other editions not checked")
     return lines
 
 
@@ -598,7 +709,7 @@ def _url(result):
     return best.url if best is not None and best.oclc_number else None
 
 
-def combine_row(plan, results, harvard_symbols):
+def combine_row(plan, results, harvard_symbols, nli_symbols=NLI_SYMBOLS):
     """Turn one row's per-ISBN results into its WorldCat columns.
 
     Several ISBNs in one cell are treated as one book: their records,
@@ -607,7 +718,8 @@ def combine_row(plan, results, harvard_symbols):
     """
     if not plan.isbns:
         missing = plan.raw is None or str(plan.raw).strip() == ""
-        return WorldCatRow(REVIEW, "Missing ISBN" if missing else "Invalid ISBN (format, length, or check digit)")
+        return WorldCatRow(REVIEW, UNSURE, UNSURE,
+                           "Missing ISBN" if missing else "Invalid ISBN (format, length, or check digit)")
     per_isbn = [(isbn, results[isbn13(isbn)]) for isbn in plan.isbns]
     labelled = len(per_isbn) > 1
     records, unmatched, problems, blockers = {}, {}, [], []
@@ -619,17 +731,28 @@ def combine_row(plan, results, harvard_symbols):
         problems += result.problems
         if result.blocker:
             blockers.append(f"ISBN {isbn}: {result.blocker}" if labelled else result.blocker)
-    pooled = evaluate(list(records.values()), harvard_symbols,
+    pooled = evaluate(list(records.values()), harvard_symbols, nli_symbols,
                       [r for key, r in unmatched.items() if key not in records],
                       problems, blockers, isbn_count=len(per_isbn))
-    lines = result_notes(pooled, harvard_symbols)
+    lines = result_notes(pooled, harvard_symbols, nli_symbols)
     if plan.invalid:
         lines.append("The ISBN cell also contains an invalid ISBN")
-    return WorldCatRow(pooled.status, "\n".join(lines), _url(pooled))
+    return WorldCatRow(pooled.status, pooled.nli_in_worldcat, pooled.other_libraries,
+                       "\n".join(lines), _url(pooled))
 
 
-def summary_rows(counts, total):
-    """[(status, count, share)] for the summary. `total` (the number of book
-    rows processed) is the denominator, so the shares add up to 100%."""
+def summary(rows):
+    """Summary of WorldCat row results (one per book row).
+
+    Returns (total, categories, nli_reported): `categories` is
+    [(category, count, share)] for the mutually exclusive categories, which
+    add up to `total`; `nli_reported` is (count, share) of books whose
+    "WorldCat NLI Match" is Yes, which overlaps the categories. All shares use
+    `total` (book rows processed) as the denominator.
+    """
+    rows = list(rows)
+    total = len(rows)
     share = (lambda n: n / total) if total else (lambda n: 0.0)
-    return [(status, counts.get(status, 0), share(counts.get(status, 0))) for status in STATUSES]
+    counts = {c: sum(1 for r in rows if r.status == c) for c in CATEGORIES}
+    nli = sum(1 for r in rows if r.nli_in_worldcat == YES)
+    return total, [(c, counts[c], share(counts[c])) for c in CATEGORIES], (nli, share(nli))

@@ -27,11 +27,19 @@ FILLS = {
     NO: PatternFill("solid", fgColor="F7D9D9"),      # red
     REVIEW: PatternFill("solid", fgColor="FFF0BD"),  # yellow
 }
-WORLDCAT_HEADERS = ("WorldCat Status", "WorldCat Notes")
-WORLDCAT_FILLS = {
-    wc.HARVARD_ONLY: FILLS[YES],   # green: only Harvard reports a holding
-    wc.SHARED: FILLS[NO],          # red: other holders reported
-    wc.REVIEW: FILLS[REVIEW],      # yellow: check by hand
+WORLDCAT_HEADERS = ("WorldCat NLI Match", "WorldCat Other Libraries", "WorldCat Notes")
+REVIEW_FILL = PatternFill("solid", fgColor="FFF1CF")      # light yellow
+NLI_IN_WORLDCAT_FILLS = {                                 # informational colors
+    wc.YES: PatternFill("solid", fgColor="DCEBFA"),       # light blue
+    wc.NO: PatternFill("solid", fgColor="ECEFF2"),        # light gray
+    wc.UNSURE: REVIEW_FILL,
+}
+# "WorldCat Other Libraries" and "WorldCat Notes" follow the row's category, which is
+# the column's own value except when Harvard is not confirmed (always review).
+CATEGORY_FILLS = {
+    wc.SHARED: PatternFill("solid", fgColor="DCF3E5"),    # light green: Yes
+    wc.UNIQUE: PatternFill("solid", fgColor="FCE4E4"),    # light red: No (qualifies)
+    wc.REVIEW: REVIEW_FILL,
 }
 THIN = Side(style="thin", color="FF000000")
 ALL_BORDERS = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
@@ -329,20 +337,26 @@ class ColumnGroup:
     widths: tuple
     results: dict          # {row: result with .status, .url}
     values: object         # result -> list of cell values (one per header)
-    fills: dict            # status -> PatternFill
+    fills: object          # result -> list of PatternFills (one per header)
     link_column: int       # index of the column that gets result.url
     wrap_columns: tuple = field(default=())
 
 
 def nli_group(row_results):
     return ColumnGroup(OUTPUT_HEADERS, (15, 30), row_results,
-                       lambda r: [r.status, r.notes], FILLS, link_column=1, wrap_columns=(1,))
+                       lambda r: [r.status, r.notes], lambda r: [FILLS[r.status]] * 2,
+                       link_column=1, wrap_columns=(1,))
+
+
+def _worldcat_fills(row):
+    category = CATEGORY_FILLS[row.status]
+    return [NLI_IN_WORLDCAT_FILLS[row.nli_in_worldcat], category, category]
 
 
 def worldcat_group(row_results):
-    return ColumnGroup(WORLDCAT_HEADERS, (20, 40), row_results,
-                       lambda r: [r.status, r.notes], WORLDCAT_FILLS,
-                       link_column=1, wrap_columns=(0, 1))
+    return ColumnGroup(WORLDCAT_HEADERS, (12, 18, 45), row_results,
+                       lambda r: [r.nli_in_worldcat, r.other_libraries, r.notes], _worldcat_fills,
+                       link_column=2, wrap_columns=(2,))
 
 
 def render_groups(workbook, sheet_name, groups, header_row=1):
@@ -363,6 +377,10 @@ def render_groups(workbook, sheet_name, groups, header_row=1):
         for title, width in zip(group.headers, group.widths):
             cell = sheet.cell(header_row, col, title)
             cell._style = copy(header_style)
+            if len(title) > width:  # a long header wraps instead of widening the column
+                alignment = copy(cell.alignment)
+                alignment.wrap_text = True
+                cell.alignment = alignment
             # Excel widths are in characters (~7 px each at the default font).
             # Notes wrap, so longer titles and reasons take several lines.
             sheet.column_dimensions[get_column_letter(col)].width = width
@@ -384,8 +402,8 @@ def render_groups(workbook, sheet_name, groups, header_row=1):
                     cell.alignment = alignment
             if result.url:
                 set_hyperlink(sheet.cell(row, start + group.link_column), result.url)
-            for c in span:
-                sheet.cell(row, c).fill = copy(group.fills[result.status])
+            for c, fill in zip(span, group.fills(result)):
+                sheet.cell(row, c).fill = copy(fill)
         all_counts.append(counts)
     for row in rows:
         for c in range(1, last_col + 1):
@@ -419,9 +437,11 @@ def _worldcat_unsearched(reason):
     return wc.blocked(reason, failed=True)
 
 
-def process_worldcat_sheet(sheet, rows, isbn_col, search, harvard_symbols, cache=None, progress=None):
+def process_worldcat_sheet(sheet, rows, isbn_col, search, harvard_symbols, cache=None, progress=None,
+                           nli_symbols=wc.NLI_SYMBOLS):
     """WorldCat counterpart of process_sheet. Returns (row_results, stopped)."""
     plans, keys = plan_rows(sheet, rows, isbn_col)
     results, stopped = run_searches(keys, search, cache, progress, catalog="WorldCat",
                                     unsearched=_worldcat_unsearched)
-    return {row: wc.combine_row(plan, results, harvard_symbols) for row, plan in plans.items()}, stopped
+    return {row: wc.combine_row(plan, results, harvard_symbols, nli_symbols)
+            for row, plan in plans.items()}, stopped
