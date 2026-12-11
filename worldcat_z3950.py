@@ -378,12 +378,12 @@ def evaluate(records, harvard_symbols, nli_symbols=NLI_SYMBOLS, unmatched=(), pr
     elif blockers:
         result.reason = "; ".join(blockers)
     elif problems:
-        result.reason = "A WorldCat record could not be retrieved: " + "; ".join(result.problems)
+        result.reason = "An OCLC record could not be retrieved: " + "; ".join(result.problems)
     elif not records and unmatched:
         result.reason = (f"WorldCat returned {len(unmatched)} record(s), but none lists {these} in its own "
                          "ISBN field (MARC 020 $a); possibly a related edition")
     elif not records:
-        result.reason = f"No WorldCat record found for {these}"
+        result.reason = f"No OCLC record found for {these}"
     elif unreadable:
         result.reason = "Holdings could not be fully read: " + "; ".join(unreadable)
     elif not harvard:
@@ -490,7 +490,7 @@ class WorldCatSession(YazSession):
                 return data, ""
             time.sleep(0.1)
         if not data:
-            raise SearchError("The WorldCat record data could not be read.")
+            raise SearchError("The OCLC record data could not be read.")
         return data, ""
 
 
@@ -663,7 +663,7 @@ def _record_line(record, harvard_symbols, nli_symbols):
 def _record_lines(records, harvard_symbols, nli_symbols):
     lines = [_record_line(r, harvard_symbols, nli_symbols) for r in records[:MAX_LISTED_CANDIDATES]]
     if len(records) > MAX_LISTED_CANDIDATES:
-        lines.append(f"(+{len(records) - MAX_LISTED_CANDIDATES} more WorldCat records)")
+        lines.append(f"(+{len(records) - MAX_LISTED_CANDIDATES} more OCLC records)")
     return lines
 
 
@@ -676,7 +676,7 @@ def result_notes(result, harvard_symbols, nli_symbols=NLI_SYMBOLS):
     if len(records) == 1:
         lines.append(f"{_short(records[0].title)} (OCLC {records[0].oclc_number})")
     elif records:
-        lines.append(f"{len(records)} WorldCat records list this ISBN:")
+        lines.append(f"{len(records)} OCLC records list this ISBN:")
         lines += _record_lines(records, harvard_symbols, nli_symbols)
     elif result.unmatched:
         lines += _record_lines(result.unmatched, harvard_symbols, nli_symbols)

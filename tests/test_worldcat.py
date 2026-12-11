@@ -189,7 +189,7 @@ def test_only_matching_record_is_used():
 
 def test_no_records_and_unretrievable_records_are_review():
     result = wc.classify(ISBN, [], HARVARD)
-    assert result.status == wc.REVIEW and result.reason == "No WorldCat record found for this ISBN"
+    assert result.status == wc.REVIEW and result.reason == "No OCLC record found for this ISBN"
     result = wc.classify(ISBN, records(worldcat_record("1", [ISBN], [HUL])), HARVARD,
                          problems=["OCLC reported that the record is too large to send"])
     assert result.status == wc.REVIEW and "too large" in result.reason
@@ -468,7 +468,7 @@ def test_end_to_end_read_only_session(fake_worldcat):
         third = client.search_isbn("9780000000002")
     assert first.status == wc.UNIQUE and [r.oclc_number for r in first.records] == ["111"]
     assert second.status == wc.SHARED and second.others == ["YUS"]
-    assert third.status == wc.REVIEW and not third.failed and "No WorldCat record" in third.reason
+    assert third.status == wc.REVIEW and not third.failed and "No OCLC record" in third.reason
     text = log()
     assert text.count("START") == 1                        # one connection for the batch
     assert "ARG elements FA" in text and "ARG format usmarc" in text
@@ -580,7 +580,7 @@ def test_row_notes_keep_every_matching_record():
     assert row.status == wc.SHARED
     assert row.url == "https://search.worldcat.org/title/2"   # the record Harvard is on
     assert row.notes.splitlines() == [
-        "2 WorldCat records list this ISBN:",
+        "2 OCLC records list this ISBN:",
         "OCLC 1: Dup (1 holding library; Harvard: no; NLI: no)",
         "OCLC 2: Print (1 holding library; Harvard: yes; NLI: no)",
         "Holding libraries: 2 (all records combined)",
@@ -615,7 +615,7 @@ def test_row_with_two_isbns_is_pooled():
     nothing = wc.classify(other, [], HARVARD)
     assert wc.combine_row(plan, {ISBN: unique, other: nothing}, HARVARD).status == wc.UNIQUE
     none = wc.combine_row(plan, {ISBN: nothing, other: nothing}, HARVARD)
-    assert none.status == wc.REVIEW and none.notes == "No WorldCat record found for these ISBNs"
+    assert none.status == wc.REVIEW and none.notes == "No OCLC record found for these ISBNs"
 
 
 def test_missing_and_invalid_isbns():
@@ -668,7 +668,7 @@ def test_combined_export_keeps_both_catalogs():
     assert [ws.cell(2, c).value for c in (1, 3, 4, 6, 7)] == [YES, "No", "No", "Unique", ISBN]
     assert "Holding libraries: 1" in ws.cell(2, 5).value
     assert [ws.cell(3, c).value for c in (1, 2, 3, 4, 5)] == [NO, None, "Review", "Review",
-                                                             "No WorldCat record found for this ISBN"]
+                                                             "No OCLC record found for this ISBN"]
     assert ws.cell(2, 5).hyperlink.target == "https://search.worldcat.org/title/111"
     assert ws.cell(2, 2).hyperlink.target.endswith("NNL_ALEPH990001/NLI")
     assert ws.cell(1, 4).alignment.wrap_text and not ws.cell(1, 1).alignment.wrap_text

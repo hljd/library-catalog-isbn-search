@@ -88,7 +88,7 @@ Every book on the list is expected to be held by Harvard, but the app still chec
 
 Common reasons for **Review**:
 - Harvard's holding is not confirmed: no recognized Harvard symbol among the holders. Harvard may use another symbol, or its holding may be missing from WorldCat.
-- No WorldCat record lists this ISBN.
+- No OCLC record lists this ISBN.
 - The holdings could not be fully read: the record has no holdings information, a holding lacks an institution symbol, the record is too large to send, or it is deleted or unreadable.
 - The records found do not list this exact ISBN (possibly a related edition).
 - WorldCat returned more than 10 records for this ISBN.
