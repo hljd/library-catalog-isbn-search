@@ -70,9 +70,11 @@ catalogs = CATALOGS[choice]
 if "NLI" in catalogs:
     st.caption("NLI: green = yes, NLI has it · red = no match found · yellow = review")
 if "WorldCat" in catalogs:
-    st.caption("WorldCat NLI Match: blue = yes · gray = no · yellow = review")
+    st.caption("WorldCat NLI Match: green = yes, NLI reported · red = no · yellow = review")
     st.caption("WorldCat Other Libraries (excl. Harvard & NLI): green = yes, shared · red = no, qualifying unique · "
                "yellow = review (including Harvard not confirmed)")
+    st.caption("WorldCat North American Libraries (US, Canada & Mexico, excl. Harvard): green = yes, held "
+               "elsewhere in North America · red = no, North American unique · yellow = review")
 
 try:
     yaz_path = find_yaz_client()
@@ -88,7 +90,7 @@ if "WorldCat" in catalogs:
 # no login details are ever kept here.)
 cache = st.session_state.setdefault("isbn_cache", {})
 worldcat_cache = st.session_state.setdefault("worldcat_cache", {}).setdefault(
-    (wc.HARVARD_SYMBOLS, wc.NLI_SYMBOLS), {})
+    (wc.HARVARD_SYMBOLS, wc.NLI_SYMBOLS, wc.NORTH_AMERICA), {})
 
 # ---------------------------------------------------------------------------
 uploaded = st.file_uploader("Book spreadsheet (.xlsx or .csv)", type=["xlsx", "csv"])
@@ -232,7 +234,8 @@ def run_search(worldcat_client=None):
                 groups.append(worldcat_group(row_results))
                 worldcat_summary = wc.summary(row_results.values())
                 preview_columns["WorldCat"] = {
-                    row: dict(zip(WORLDCAT_HEADERS, (r.nli_in_worldcat, r.other_libraries, r.notes)))
+                    row: dict(zip(WORLDCAT_HEADERS, (r.nli_in_worldcat, r.other_libraries, r.north_american,
+                                                     r.notes)))
                     for row, r in row_results.items()}
             if halted:
                 stopped.append(halted)
@@ -367,22 +370,26 @@ if completed:
                 column.caption(f"{counts.get(key, 0) / total:.0%}")
     if "WorldCat" in completed["counts"]:
         st.subheader("WorldCat holdings summary")
-        total, groups, (nli_count, nli_share) = completed["worldcat_summary"]
+        total, groups, (nli_count, nli_share), na_groups = completed["worldcat_summary"]
         st.write(f"**{total}** {'book' if total == 1 else 'books'} searched in WorldCat (every book row in "
                  "the list; all percentages below use this number as the denominator).")
-        for column, (label, n, share) in zip(st.columns(len(groups)), groups):
-            column.metric(title_case(label), n)
-            column.caption(f"{share:.0%}")
+        for heading, categories in (("Worldwide (besides Harvard and NLI)", groups),
+                                    ("North America (US, Canada and Mexico, besides Harvard)", na_groups)):
+            st.write(f"**{heading}**")
+            for column, (label, n, share) in zip(st.columns(len(categories)), categories):
+                column.metric(title_case(label), n)
+                column.caption(f"{share:.0%}")
         st.write(f"**NLI reported in WorldCat:** {nli_count} of {total} "
                  f"{'book' if total == 1 else 'books'} ({nli_share:.0%}). Counted separately: these books "
-                 "are also in one of the three groups above.")
+                 "are also in the groups above.")
         st.caption("WorldCat results combine the holdings of every record that lists the book's ISBN; "
                    "other editions of the work are not checked.")
         st.caption("“Qualifying Unique” means Harvard's holding is confirmed and no institution other than "
                    "Harvard and NLI reports a holding on any WorldCat record that lists the book's ISBN. "
                    "Other editions of the work may be held elsewhere, and one holding does not mean only "
-                   "one physical copy exists. “Review” includes books whose Harvard holding is "
-                   "not confirmed.")
+                   "one physical copy exists. “North American Unique” means the same, counting only "
+                   "institutions in the US, Canada and Mexico (NLI is outside North America). “Review” "
+                   "includes books whose Harvard holding is not confirmed.")
     st.dataframe(completed["preview"], hide_index=True)
     st.download_button("Download Excel file", data=completed["output"],
                        file_name=f"{FILE_PREFIXES[completed['catalogs']]}_{Path(uploaded.name).stem}.xlsx",

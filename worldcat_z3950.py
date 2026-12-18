@@ -8,6 +8,8 @@ bibliographic record(s):
 
 * WorldCat NLI Match: does the National Library of Israel report a holding?
 * Other libraries: does any institution other than Harvard and NLI?
+* North American libraries: does any institution in the US, Canada or
+  Mexico other than Harvard (by the 948 $a country code)?
 
 A book is a *qualifying unique holding* (our project's operational
 definition, not a claim about copies worldwide) when Harvard's holding is
@@ -38,13 +40,14 @@ another command raises an error before anything reaches OCLC.
 What a result means
 -------------------
 Holdings are pooled across every WorldCat record that lists the ISBN (and,
-for a cell with several ISBNs, across all of them). Each of the two questions
-is answered Yes, No or Review: "Yes" needs only proof (the symbol is
+for a cell with several ISBNs, across all of them). Harvard is any of
+its symbols (`HARVARD_SYMBOLS`). Each of the three questions is answered Yes, No or Review: "Yes" needs only proof (the symbol is
 reported); "No" needs complete, reliable holdings; anything else is Review.
 Unknown is never turned into No.
 
 The summary category (`status`) is Qualifying unique, Shared holdings or
-Review (see `evaluate`). This is about the records for this ISBN, not
+Review (see `evaluate`); for North America (`na_status`) it is North
+American unique, Held elsewhere in North America or Review. This is about the records for this ISBN, not
 every edition of the work, and one holding institution does not mean one
 physical copy. Missing or incomplete holdings are never read as zero holdings.
 NLI's absence from WorldCat says nothing about NLI's own catalog, which the
@@ -54,6 +57,7 @@ import logging
 import os
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 
 from isbn_utils import equivalent, isbn10, isbn13
@@ -82,9 +86,26 @@ OVERSIZE_BYTES = 99_000
 
 RECORD_URL = "https://search.worldcat.org/title/{}"
 
-# OCLC institution symbols that count as Harvard (not secret). Add Harvard's
-# other symbols here once the list is confirmed, e.g. ("HUL", "HLS").
-HARVARD_SYMBOLS = ("HUL",)
+# OCLC institution symbols that count as Harvard (not secret): every current
+# Harvard symbol in Harvard Library's "Alma to OCLC Symbol Mapping" (staff
+# wiki, "current as of 2021"; the administrative-only SYS is left out).
+# HUL covers most Harvard libraries (Widener, Houghton, Yenching, ...);
+# the others are libraries that keep their own symbol. Symbols retired
+# into HUL (e.g. HLS, HHG, HMY) are not listed: if one still appears, it
+# counts as another library and gets a "Check:" note.
+HARVARD_SYMBOLS = (
+    "HUL",    # Harvard Library
+    "BHA",    # Divinity School (Andover-Harvard Theological Library)
+    "DDO",    # Dumbarton Oaks
+    "HCH",    # Center for Hellenic Studies
+    "HFL",    # Fine Arts Library
+    "HMS",    # Countway Library of Medicine
+    "HMZ",    # Botany Libraries and Ernst Mayr Library
+    "HTV",    # Biblioteca Berenson (I Tatti, Florence)
+    "HVL",    # Law School Library
+    "MHUAM",  # Harvard Art Museums
+    "SQD",    # Wolbach Library (Smithsonian Astrophysical Observatory)
+)
 
 # OCLC institution symbols that count as the National Library of Israel.
 # J9U is listed for "National Library of Israel, Jerusalem" in OCLC's
@@ -103,6 +124,17 @@ UNIQUE = "Qualifying unique"   # Harvard confirmed; only Harvard and/or NLI
 SHARED = "Shared holdings"     # Harvard confirmed; another library too
 REVIEW = "Review"              # anything else; the reason is in the notes
 CATEGORIES = (UNIQUE, SHARED, REVIEW)
+
+# North America: the same question limited to libraries in these countries.
+# Each 948 gives the holder's country in $a, as OCLC's two-letter code
+# (mostly ISO, but e.g. JA = Japan, CC = China, GU = Guam; US territories
+# such as Guam are therefore not included). Location is never guessed from
+# the symbol or the name: a holder without a usable code goes to Review.
+NORTH_AMERICA = ("US", "CA", "MX")
+NA_UNIQUE = "North American unique"            # Harvard confirmed; no other N. American library
+NA_SHARED = "Held elsewhere in North America"  # Harvard confirmed; another N. American library
+NA_CATEGORIES = (NA_UNIQUE, NA_SHARED, REVIEW)
+COUNTRY_CODE = re.compile(r"[A-Z]{2}")
 
 # Names that suggest Harvard or NLI. Used only to add a "check this symbol"
 # note: an unlisted symbol is always counted as another library.
@@ -174,8 +206,10 @@ def decode_marc(raw, leader):
 
 @dataclass
 class Holding:
-    symbol: str   # 948 $c, upper-cased
-    name: str     # 948 $d (may be empty)
+    symbol: str       # 948 $c, upper-cased ('' if missing)
+    name: str         # 948 $d (may be empty)
+    country: str = ""  # 948 $a, as given (upper-cased)
+    state: str = ""    # 948 $b: US state / Canadian province (may be empty)
 
 
 @dataclass
@@ -184,6 +218,7 @@ class WorldCatRecord:
     title: str
     isbns: set
     holdings: list = field(default_factory=list)  # one Holding per 948 with $c
+    unsymboled: list = field(default_factory=list)  # Holdings of 948s without $c
     holdings_fields: int = 0     # number of 948 fields
     incomplete: bool = False     # some 948 has no $c (an unidentified holder)
     problem: str = ""            # set when the holdings cannot be trusted
@@ -228,12 +263,13 @@ def summarize_record(marc, size=0):
                             _isbns_in(marc.subfields("020", "a")), size=size)
     for subs in marc.data_fields("948"):
         record.holdings_fields += 1
-        symbol = next((v.strip().upper() for c, v in subs if c == "c" and v.strip()), "")
-        if not symbol:
+        get = lambda code: next((v.strip() for c, v in subs if c == code and v.strip()), "")
+        holding = Holding(get("c").upper(), get("d"), get("a").upper(), get("b").upper())
+        if holding.symbol:
+            record.holdings.append(holding)
+        else:
             record.incomplete = True
-            continue
-        name = next((v.strip() for c, v in subs if c == "d" and v.strip()), "")
-        record.holdings.append(Holding(symbol, name))
+            record.unsymboled.append(holding)
     if not record.oclc_number:
         record.problem = "the record has no OCLC number (MARC 001/035)"
         record.issue = "no OCLC number"
@@ -291,6 +327,14 @@ class WorldCatResult:
     reason: str = ""                               # why Review
     blocker: str = ""      # the search itself was not completed (failure, too many hits)
     failed: bool = False   # the search failed: retry later, never cache
+    # North America (see NORTH_AMERICA); filled in by `evaluate`.
+    north_american: str = UNSURE   # column "WorldCat North American Libraries"
+    na_status: str = REVIEW        # NA_UNIQUE / NA_SHARED / REVIEW
+    na_reason: str = ""            # why Review for North America
+    na_others: list = field(default_factory=list)   # other N. American library symbols
+    na_outside: dict = field(default_factory=dict)  # {country code: holders outside N. America}
+    na_unknown: list = field(default_factory=list)  # holders with no usable country (948 $a)
+    na_complete: bool = False      # every location known and read
 
     @property
     def harvard_holding_confirmed(self):
@@ -320,6 +364,29 @@ def _unreadable(record):
     if record.incomplete:
         return f"OCLC {record.oclc_number}: some holdings (MARC 948) lack an institution symbol ($c)"
     return ""
+
+
+def _na_unreadable(record):
+    """As `_unreadable`, but a 948 without a symbol ($c) is judged by its country."""
+    if record.problem or not record.holdings_fields:
+        return _unreadable(record)
+    return ""
+
+
+def country_of(records, symbol):
+    """The holder's one usable country code (948 $a), or '' if missing,
+    malformed or conflicting between records. Never guessed."""
+    values = {h.country for r in records for h in r.holdings if h.symbol == symbol}
+    if len(values) == 1:
+        (value,) = values
+        if COUNTRY_CODE.fullmatch(value):
+            return value
+    return ""
+
+
+def _harvard_missing(count):
+    return (f"Harvard's holding is not confirmed: no recognized Harvard symbol among the {count} "
+            "holding institution(s), so this is not a unique holding")
 
 
 def _symbols(values):
@@ -387,13 +454,60 @@ def evaluate(records, harvard_symbols, nli_symbols=NLI_SYMBOLS, unmatched=(), pr
     elif unreadable:
         result.reason = "Holdings could not be fully read: " + "; ".join(unreadable)
     elif not harvard:
-        result.reason = (f"Harvard's holding is not confirmed: no recognized Harvard symbol "
-                         f"({', '.join(harvard_symbols)}) among the {len(pooled)} holding institution(s), "
-                         "so this is not a qualifying unique holding")
+        result.reason = _harvard_missing(len(pooled))
     else:  # Harvard confirmed, complete, but NLI's symbols are unknown
         result.reason = (f"NLI's OCLC symbol is not configured (NLI_SYMBOLS), so the {len(others)} "
                          "non-Harvard holding institution(s) cannot be sorted into NLI and other libraries")
+    _north_america(result, records, harvard_set, problems, blockers, len(pooled))
     return result
+
+
+def _north_america(result, records, harvard_set, problems, blockers, pooled_count):
+    """The same rule limited to North America (NORTH_AMERICA), on the same records.
+
+    "Yes" needs one other North American holder (any institution, including
+    vendors and test accounts, as in the worldwide column); "No" needs every
+    record read, every other holder's country known, and no unidentified
+    holder (948 without $c) that could be in North America. Anything else
+    is "Review".
+    """
+    region = set(NORTH_AMERICA)
+    others = [s for s in dict.fromkeys(s for r in records for s in r.symbols) if s not in harvard_set]
+    countries = {s: country_of(records, s) for s in others}
+    result.na_others = [s for s in others if countries[s] in region]
+    result.na_unknown = [s for s in others if not countries[s]]
+    outside = Counter(countries[s] for s in others if countries[s] and countries[s] not in region)
+    result.na_outside = dict(outside.most_common())
+    risky = [h for r in records for h in r.unsymboled
+             if not COUNTRY_CODE.fullmatch(h.country) or h.country in region]
+    unreadable = [why for why in map(_na_unreadable, records) if why]
+    result.na_complete = (bool(records) and not unreadable and not problems and not blockers
+                          and not result.na_unknown and not risky)
+    if result.na_others:
+        result.north_american = YES
+    elif result.na_complete:
+        result.north_american = NO
+    harvard = bool(result.harvard)
+    if harvard and result.north_american == YES:
+        result.na_status = NA_SHARED
+    elif harvard and result.north_american == NO:
+        result.na_status = NA_UNIQUE
+    elif blockers:
+        result.na_reason = "; ".join(blockers)
+    elif problems:
+        result.na_reason = "An OCLC record could not be retrieved: " + "; ".join(result.problems)
+    elif not records:
+        result.na_reason = result.reason  # no record lists the ISBN (same reason as above)
+    elif unreadable:
+        result.na_reason = "Holdings could not be fully read: " + "; ".join(unreadable)
+    elif not harvard:
+        result.na_reason = _harvard_missing(pooled_count)
+    elif result.na_unknown:
+        result.na_reason = (f"{len(result.na_unknown)} holding institution(s) have no usable country "
+                            "(948 $a), so they could be in North America")
+    else:
+        result.na_reason = (f"{len(risky)} holding(s) have no institution symbol (948 $c) and no "
+                            "location outside North America")
 
 
 def classify(isbn, records, harvard_symbols, problems=(), nli_symbols=NLI_SYMBOLS):
@@ -588,10 +702,14 @@ class WorldCatClient:
         become Review results with failed=True."""
         if self.login_rejected:
             return blocked(str(AuthenticationError()), failed=True)
+        # OCLC indexes the ISBN-10 and ISBN-13 forms together (a live test of
+        # 205 ISBNs found identical records for both), so the ISBN-13 alone
+        # is searched; the ISBN-10 is tried only if the ISBN-13 finds nothing,
+        # in case a record is indexed under the ISBN-10 only.
         forms = [isbn13(isbn)]
         alternate = isbn10(isbn)
         if alternate and alternate not in forms:
-            forms.append(alternate)  # in case a record is indexed only under the ISBN-10
+            forms.append(alternate)
         records, problems = {}, []
         try:
             for form in forms:
@@ -602,6 +720,8 @@ class WorldCatClient:
                 for record in found:
                     records.setdefault(record.oclc_number or f"?{len(records)}", record)
                 problems.extend(form_problems)
+                if hits:
+                    break  # found under the ISBN-13: no need for the ISBN-10
         except AuthenticationError as exc:
             self.login_rejected = True
             return blocked(str(exc), failed=True)
@@ -622,6 +742,8 @@ class WorldCatRow:
     other_libraries: str   # YES / NO / UNSURE
     notes: str
     url: str | None = None
+    north_american: str = UNSURE   # YES / NO / UNSURE
+    na_status: str = REVIEW        # NA_UNIQUE / NA_SHARED / REVIEW (coloring of its column)
 
 
 def _short(title):
@@ -637,12 +759,20 @@ def _names(records):
     return names
 
 
-def _institutions(records, symbols, named=MAX_NAMED_OTHERS):
+def _place(records, symbol):
+    """'US-NY'-style location of a holder ('' if unknown)."""
+    country = country_of(records, symbol)
+    states = sorted({h.state for r in records for h in r.holdings if h.symbol == symbol and h.state})
+    return country + (f"-{'/'.join(states)}" if country and states else "")
+
+
+def _institutions(records, symbols, named=MAX_NAMED_OTHERS, places=False):
     names = _names(records)
     parts = []
     for i, symbol in enumerate(symbols[:MAX_LISTED_OTHERS]):
-        name = names.get(symbol) if i < named else ""
-        parts.append(f"{symbol} ({name})" if name else symbol)
+        details = ", ".join(x for x in ((names.get(symbol), _place(records, symbol) if places else "")
+                                        if i < named else ()) if x)
+        parts.append(f"{symbol} ({details})" if details else symbol)
     if len(symbols) > MAX_LISTED_OTHERS:
         parts.append(f"+{len(symbols) - MAX_LISTED_OTHERS} more")
     return ", ".join(parts)
@@ -706,6 +836,32 @@ def result_notes(result, harvard_symbols, nli_symbols=NLI_SYMBOLS):
     if result.status == UNIQUE:
         lines.append("Qualifying unique: no libraries besides Harvard"
                      + (" and NLI" if result.nli else "") + "; other editions not checked")
+    return lines + _north_america_lines(result, records)
+
+
+def _north_america_lines(result, records):
+    """Notes lines for the WorldCat North American Libraries column."""
+    lines = []
+    if result.na_status == REVIEW and result.na_reason and result.na_reason != result.reason:
+        lines.append(f"North America: Review: {result.na_reason}")
+    if result.north_american == YES:
+        count = f"{len(result.na_others)}" + ("" if result.na_complete else " or more")
+        lines.append(f"North American libraries ({count}): "
+                     + _institutions(records, result.na_others, places=True))
+    elif result.north_american == NO:
+        lines.append("North American libraries: none reported")
+    if result.na_outside:
+        total = sum(result.na_outside.values())
+        shown = list(result.na_outside.items())[:8]
+        lines.append(f"Outside North America: {total} ("
+                     + ", ".join(f"{c} {n}" for c, n in shown)
+                     + (", …" if len(result.na_outside) > len(shown) else "") + ")")
+    if result.na_unknown:
+        lines.append("No usable country (948 $a): "
+                     + _institutions(records, result.na_unknown, places=True))
+    if result.na_status == NA_UNIQUE:
+        lines.append("North American unique: no other library in the US, Canada or Mexico; "
+                     "other editions not checked")
     return lines
 
 
@@ -746,21 +902,26 @@ def combine_row(plan, results, harvard_symbols, nli_symbols=NLI_SYMBOLS):
     if plan.invalid:
         lines.append("The ISBN cell also contains an invalid ISBN")
     return WorldCatRow(pooled.status, pooled.nli_in_worldcat, pooled.other_libraries,
-                       "\n".join(lines), _url(pooled))
+                       "\n".join(lines), _url(pooled), pooled.north_american, pooled.na_status)
 
 
 def summary(rows):
     """Summary of WorldCat row results (one per book row).
 
-    Returns (total, categories, nli_reported): `categories` is
-    [(category, count, share)] for the mutually exclusive categories, which
-    add up to `total`; `nli_reported` is (count, share) of books whose
-    "WorldCat NLI Match" is Yes, which overlaps the categories. All shares use
-    `total` (book rows processed) as the denominator.
+    Returns (total, categories, nli_reported, na_categories): `categories`
+    is [(category, count, share)] for the mutually exclusive worldwide
+    categories, which add up to `total`; `na_categories` is the same for
+    North America; `nli_reported` is (count, share) of books whose
+    "WorldCat NLI Match" is Yes, which overlaps the categories. All shares
+    use `total` (book rows processed) as the denominator.
     """
     rows = list(rows)
     total = len(rows)
     share = (lambda n: n / total) if total else (lambda n: 0.0)
-    counts = {c: sum(1 for r in rows if r.status == c) for c in CATEGORIES}
+
+    def tally(categories, key):
+        counts = {c: sum(1 for r in rows if key(r) == c) for c in categories}
+        return [(c, counts[c], share(counts[c])) for c in categories]
     nli = sum(1 for r in rows if r.nli_in_worldcat == YES)
-    return total, [(c, counts[c], share(counts[c])) for c in CATEGORIES], (nli, share(nli))
+    return (total, tally(CATEGORIES, lambda r: r.status), (nli, share(nli)),
+            tally(NA_CATEGORIES, lambda r: r.na_status))

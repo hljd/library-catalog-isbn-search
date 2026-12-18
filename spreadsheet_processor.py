@@ -27,22 +27,25 @@ FILLS = {
     NO: PatternFill("solid", fgColor="F7D9D9"),      # red
     REVIEW: PatternFill("solid", fgColor="FFF0BD"),  # yellow
 }
-WORLDCAT_HEADERS = ("WorldCat NLI Match", "WorldCat Other Libraries", "WorldCat Notes")
-# WorldCat uses the same palette as NLI (and the division's other apps), plus
-# a blue and a gray of the same lightness for the informational column.
-NLI_IN_WORLDCAT_FILLS = {
-    wc.YES: PatternFill("solid", fgColor="D7E6F4"),       # blue
-    wc.NO: PatternFill("solid", fgColor="E6E6E6"),        # gray
-    wc.UNSURE: FILLS[REVIEW],                             # yellow
-}
-# "WorldCat Other Libraries" and "WorldCat Notes" follow the row's category,
-# which is the column's own value except when Harvard is not confirmed
-# (always review).
+WORLDCAT_HEADERS = ("WorldCat NLI Match", "WorldCat Other Libraries", "WorldCat North American Libraries",
+                    "WorldCat Notes")
+# WorldCat uses the same green/red/yellow palette as NLI (and the division's
+# other apps). "WorldCat NLI Match" is colored by its own value.
+NLI_IN_WORLDCAT_FILLS = {wc.YES: FILLS[YES], wc.NO: FILLS[NO], wc.UNSURE: FILLS[REVIEW]}
+# "WorldCat Other Libraries" and "WorldCat North American Libraries" follow
+# their category, which is the column's own value except when Harvard is not
+# confirmed (always review). "WorldCat Notes" is not colored.
 CATEGORY_FILLS = {
     wc.SHARED: FILLS[YES],     # green: Yes
     wc.UNIQUE: FILLS[NO],      # red: No (qualifies)
     wc.REVIEW: FILLS[REVIEW],  # yellow
 }
+NA_CATEGORY_FILLS = {
+    wc.NA_SHARED: FILLS[YES],
+    wc.NA_UNIQUE: FILLS[NO],
+    wc.REVIEW: FILLS[REVIEW],
+}
+NO_FILL = PatternFill()
 THIN = Side(style="thin", color="FF000000")
 ALL_BORDERS = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 TEXT_EXTENSIONS = {".csv", ".tsv", ".txt"}
@@ -356,14 +359,14 @@ def nli_group(row_results):
 
 
 def _worldcat_fills(row):
-    category = CATEGORY_FILLS[row.status]
-    return [NLI_IN_WORLDCAT_FILLS[row.nli_in_worldcat], category, category]
+    return [NLI_IN_WORLDCAT_FILLS[row.nli_in_worldcat], CATEGORY_FILLS[row.status],
+            NA_CATEGORY_FILLS[row.na_status], NO_FILL]
 
 
 def worldcat_group(row_results):
-    return ColumnGroup(WORLDCAT_HEADERS, (12, 18, 45), row_results,
-                       lambda r: [r.nli_in_worldcat, r.other_libraries, r.notes], _worldcat_fills,
-                       link_column=2, wrap_columns=(2,))
+    return ColumnGroup(WORLDCAT_HEADERS, (12, 18, 18, 45), row_results,
+                       lambda r: [r.nli_in_worldcat, r.other_libraries, r.north_american, r.notes],
+                       _worldcat_fills, link_column=3, wrap_columns=(3,))
 
 
 def render_groups(workbook, sheet_name, groups, header_row=1):

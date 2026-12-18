@@ -80,7 +80,8 @@ def test_worldcat_caption_explains_the_login(app):
     app.run()
     app.radio[0].set_value("Both").run()
     captions = " ".join(c.value for c in app.caption)
-    assert "WorldCat NLI Match: blue = yes · gray = no · yellow = review" in captions
+    assert "WorldCat NLI Match: green = yes, NLI reported · red = no · yellow = review" in captions
+    assert "WorldCat North American Libraries (US, Canada & Mexico, excl. Harvard)" in captions
     assert "green = yes, shared · red = no, qualifying unique" in captions
     assert "asked for the OCLC authorization and password each time" in captions
     assert "other editions of the work are not checked" not in captions  # shown after a search
@@ -93,11 +94,16 @@ def test_login_runs_the_search_and_is_not_kept(app):
     completed = app.session_state["completed"]
     assert completed["counts"]["WorldCat"] == {wc.UNIQUE: 1}
     assert completed["worldcat_summary"] == (1, [(wc.UNIQUE, 1, 1.0), (wc.SHARED, 0, 0.0),
-                                                 (wc.REVIEW, 0, 0.0)], (0, 0.0))
+                                                 (wc.REVIEW, 0, 0.0)], (0, 0.0),
+                                             [(wc.NA_UNIQUE, 1, 1.0), (wc.NA_SHARED, 0, 0.0),
+                                              (wc.REVIEW, 0, 0.0)])
     preview = completed["preview"][0]
     assert preview["WorldCat NLI Match"] == "No" and preview["WorldCat Other Libraries"] == "No"
     assert "Qualifying unique" in preview["WorldCat Notes"]
-    assert [m.label for m in app.metric] == ["Qualifying Unique", "Shared Holdings", "Review"]
+    assert preview["WorldCat North American Libraries"] == "No"
+    assert [m.label for m in app.metric] == ["Qualifying Unique", "Shared Holdings", "Review",
+                                             "North American Unique", "Held Elsewhere In North America",
+                                             "Review"]
     assert any("NLI reported in WorldCat:** 0 of 1 book" in m.value for m in app.markdown)
     captions = " ".join(c.value for c in app.caption)
     assert ("WorldCat results combine the holdings of every record that lists the book's ISBN; "
