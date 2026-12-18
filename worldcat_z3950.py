@@ -7,9 +7,9 @@ ISBN we ask, from the holdings WorldCat reports on the matching
 bibliographic record(s):
 
 * WorldCat NLI Match: does the National Library of Israel report a holding?
-* Other libraries: does any institution other than Harvard and NLI?
-* North American libraries: does any institution in the US, Canada or
-  Mexico other than Harvard (by the 948 $a country code)?
+* Other holdings (worldwide): does any institution other than Harvard and NLI?
+* Other holdings (North America): does any institution in the US, Canada,
+  or Mexico other than Harvard (by the 948 $a country code)?
 
 A book is a *qualifying unique holding* (our project's operational
 definition, not a claim about copies worldwide) when Harvard's holding is
@@ -40,16 +40,17 @@ another command raises an error before anything reaches OCLC.
 What a result means
 -------------------
 Holdings are pooled across every WorldCat record that lists the ISBN (and,
-for a cell with several ISBNs, across all of them). Harvard is any of
-its symbols (`HARVARD_SYMBOLS`). Each of the three questions is answered Yes, No or Review: "Yes" needs only proof (the symbol is
-reported); "No" needs complete, reliable holdings; anything else is Review.
-Unknown is never turned into No.
+for a cell with several ISBNs, across all of them). Harvard is any of its
+symbols (`HARVARD_SYMBOLS`). Each of the three questions is answered Yes,
+No, or Review: "Yes" needs only proof (the symbol is reported); "No" needs
+complete, reliable holdings; anything else is Review. Unknown is never
+turned into No.
 
-The summary category (`status`) is Qualifying unique, Shared holdings or
+The summary category (`status`) is Qualifying unique, Shared holdings, or
 Review (see `evaluate`); for North America (`na_status`) it is North
-American unique, Held elsewhere in North America or Review. This is about the records for this ISBN, not
-every edition of the work, and one holding institution does not mean one
-physical copy. Missing or incomplete holdings are never read as zero holdings.
+American unique, Shared holdings in North America, or Review. This is about
+the records for this ISBN, not every edition of the work, and one holding
+institution does not mean one physical copy. Missing or incomplete holdings are never read as zero holdings.
 NLI's absence from WorldCat says nothing about NLI's own catalog, which the
 separate NLI search checks.
 """
@@ -132,7 +133,7 @@ CATEGORIES = (UNIQUE, SHARED, REVIEW)
 # the symbol or the name: a holder without a usable code goes to Review.
 NORTH_AMERICA = ("US", "CA", "MX")
 NA_UNIQUE = "North American unique"            # Harvard confirmed; no other N. American library
-NA_SHARED = "Held elsewhere in North America"  # Harvard confirmed; another N. American library
+NA_SHARED = "Shared holdings in North America"  # Harvard confirmed; another N. American library
 NA_CATEGORIES = (NA_UNIQUE, NA_SHARED, REVIEW)
 COUNTRY_CODE = re.compile(r"[A-Z]{2}")
 
@@ -322,13 +323,13 @@ class WorldCatResult:
     others: list = field(default_factory=list)     # all other symbols reported (pooled)
     holding_count: int | None = None               # distinct symbols; None if unknown
     nli_in_worldcat: str = UNSURE                  # column "WorldCat NLI Match"
-    other_libraries: str = UNSURE                  # column "WorldCat Other Libraries"
+    other_libraries: str = UNSURE                  # column "WorldCat Other Holdings (Worldwide)"
     holdings_complete: bool = False                # every holding read, nothing failed
     reason: str = ""                               # why Review
     blocker: str = ""      # the search itself was not completed (failure, too many hits)
     failed: bool = False   # the search failed: retry later, never cache
     # North America (see NORTH_AMERICA); filled in by `evaluate`.
-    north_american: str = UNSURE   # column "WorldCat North American Libraries"
+    north_american: str = UNSURE   # column "WorldCat Other Holdings (North America)"
     na_status: str = REVIEW        # NA_UNIQUE / NA_SHARED / REVIEW
     na_reason: str = ""            # why Review for North America
     na_others: list = field(default_factory=list)   # other N. American library symbols
@@ -405,8 +406,8 @@ def evaluate(records, harvard_symbols, nli_symbols=NLI_SYMBOLS, unmatched=(), pr
     knowing which symbols are NLI's. Anything else is "Review".
 
     Category (`status`):
-    * Qualifying unique -- Harvard confirmed and Other libraries is "No".
-    * Shared holdings   -- Harvard confirmed and Other libraries is "Yes".
+    * Qualifying unique -- Harvard confirmed and Other holdings is "No".
+    * Shared holdings   -- Harvard confirmed and Other holdings is "Yes".
     * Review            -- everything else (including Harvard not
       confirmed), with the reason.
     """
@@ -823,9 +824,9 @@ def result_notes(result, harvard_symbols, nli_symbols=NLI_SYMBOLS):
         lines.append("NLI: not reported in WorldCat")
     if result.other_libraries == YES:
         count = f"{len(result.others)}" + ("" if result.holdings_complete else " or more")
-        lines.append(f"Other libraries ({count}): {_institutions(records, result.others)}")
+        lines.append(f"Other holdings ({count}): {_institutions(records, result.others)}")
     elif result.other_libraries == NO:
-        lines.append("Other libraries: none reported")
+        lines.append("Other holdings: none reported")
     elif result.others:  # reported, but cannot be sorted (NLI symbols unknown)
         lines.append(f"Non-Harvard holders: {_institutions(records, result.others)}")
     names = _names(records)
@@ -840,16 +841,16 @@ def result_notes(result, harvard_symbols, nli_symbols=NLI_SYMBOLS):
 
 
 def _north_america_lines(result, records):
-    """Notes lines for the WorldCat North American Libraries column."""
+    """Notes lines for the "WorldCat Other Holdings (North America)" column."""
     lines = []
     if result.na_status == REVIEW and result.na_reason and result.na_reason != result.reason:
         lines.append(f"North America: Review: {result.na_reason}")
     if result.north_american == YES:
         count = f"{len(result.na_others)}" + ("" if result.na_complete else " or more")
-        lines.append(f"North American libraries ({count}): "
+        lines.append(f"Other holdings in North America ({count}): "
                      + _institutions(records, result.na_others, places=True))
     elif result.north_american == NO:
-        lines.append("North American libraries: none reported")
+        lines.append("Other holdings in North America: none reported")
     if result.na_outside:
         total = sum(result.na_outside.values())
         shown = list(result.na_outside.items())[:8]
@@ -860,7 +861,7 @@ def _north_america_lines(result, records):
         lines.append("No usable country (948 $a): "
                      + _institutions(records, result.na_unknown, places=True))
     if result.na_status == NA_UNIQUE:
-        lines.append("North American unique: no other library in the US, Canada or Mexico; "
+        lines.append("North American unique: no other library in the US, Canada, or Mexico; "
                      "other editions not checked")
     return lines
 

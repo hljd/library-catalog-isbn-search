@@ -138,9 +138,9 @@ def test_holders_outside_north_america_leave_it_north_american_unique():
     row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: result}, HARVARD, NLI_SYMBOLS)
     assert (row.north_american, row.na_status) == ("No", wc.NA_UNIQUE)
     lines = row.notes.splitlines()
-    assert lines[-3:] == ["North American libraries: none reported",
+    assert lines[-3:] == ["Other holdings in North America: none reported",
                           "Outside North America: 3 (TR 1, IL 1, GU 1)",
-                          "North American unique: no other library in the US, Canada or Mexico; "
+                          "North American unique: no other library in the US, Canada, or Mexico; "
                           "other editions not checked"]
 
 
@@ -453,10 +453,10 @@ def test_qualifying_unique_notes():
     row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: result}, HARVARD, NLI_SYMBOLS)
     assert row.notes.splitlines() == [
         "Origins (OCLC 111)", "Holding libraries: 2", "Harvard: confirmed (HUL)",
-        "NLI: reported in WorldCat (J9U)", "Other libraries: none reported",
+        "NLI: reported in WorldCat (J9U)", "Other holdings: none reported",
         "Qualifying unique: no libraries besides Harvard and NLI; other editions not checked",
-        "North American libraries: none reported", "Outside North America: 1 (IL 1)",
-        "North American unique: no other library in the US, Canada or Mexico; other editions not checked"]
+        "Other holdings in North America: none reported", "Outside North America: 1 (IL 1)",
+        "North American unique: no other library in the US, Canada, or Mexico; other editions not checked"]
     assert (row.north_american, row.na_status) == ("No", wc.NA_UNIQUE)
 
 
@@ -705,8 +705,8 @@ def test_row_notes_and_link():
     assert row.notes.splitlines() == ["Origins (OCLC 111)", "Holding libraries: 2",
                                       "Harvard: confirmed (HUL)",
                                       "NLI: not reported in WorldCat",
-                                      "Other libraries (1): YUS (Yale Univ Libr)",
-                                      "North American libraries (1): YUS (Yale Univ Libr, US-MA)"]
+                                      "Other holdings (1): YUS (Yale Univ Libr)",
+                                      "Other holdings in North America (1): YUS (Yale Univ Libr, US-MA)"]
     assert (row.north_american, row.na_status) == ("Yes", wc.NA_SHARED)
 
 
@@ -723,8 +723,8 @@ def test_row_notes_keep_every_matching_record():
         "Holding libraries: 2 (all records combined)",
         "Harvard: confirmed (HUL)",
         "NLI: not reported in WorldCat",
-        "Other libraries (1): YUS (Yale Univ Libr)",
-        "North American libraries (1): YUS (Yale Univ Libr, US-MA)",
+        "Other holdings (1): YUS (Yale Univ Libr)",
+        "Other holdings in North America (1): YUS (Yale Univ Libr, US-MA)",
     ]
 
 
@@ -736,8 +736,8 @@ def test_review_notes_lead_with_the_reason():
     assert lines[0].startswith("Harvard's holding is not confirmed: no recognized Harvard symbol "
                                "among the 1 holding institution(s)")
     assert lines[1:] == ["T (OCLC 1)", "Holding libraries: 1", "Harvard: NOT confirmed",
-                         "NLI: not reported in WorldCat", "Other libraries (1): YUS (Yale Univ Libr)",
-                         "North American libraries (1): YUS (Yale Univ Libr, US-MA)"]   # reason not repeated
+                         "NLI: not reported in WorldCat", "Other holdings (1): YUS (Yale Univ Libr)",
+                         "Other holdings in North America (1): YUS (Yale Univ Libr, US-MA)"]   # reason not repeated
     assert (row.nli_in_worldcat, row.other_libraries) == ("No", "Yes")
 
 
@@ -774,12 +774,12 @@ def test_summary_categories_are_exclusive_and_nli_is_separate():
                           ("Review", 5, 0.5)]
     assert sum(n for _, n, _ in categories) == total
     assert nli == (5, 0.5)                                  # overlaps the categories
-    assert na == [("North American unique", 5, 0.5), ("Held elsewhere in North America", 1, 0.1),
+    assert na == [("North American unique", 5, 0.5), ("Shared holdings in North America", 1, 0.1),
                   ("Review", 4, 0.4)]
     assert wc.summary([]) == (0, [("Qualifying unique", 0, 0.0), ("Shared holdings", 0, 0.0),
                                   ("Review", 0, 0.0)], (0, 0.0),
                               [("North American unique", 0, 0.0),
-                               ("Held elsewhere in North America", 0, 0.0), ("Review", 0, 0.0)])
+                               ("Shared holdings in North America", 0, 0.0), ("Review", 0, 0.0)])
 
 
 def _sheet():
@@ -806,8 +806,8 @@ def test_combined_export_keeps_both_catalogs():
     output, (nli_counts, wc_counts) = render_groups(wb, "Books", [nli_group(nli_rows), worldcat_group(wc_rows)])
     ws = load_workbook(io.BytesIO(output))["Books"]
     assert [ws.cell(1, c).value for c in range(1, 9)] == [
-        "NLI Match", "NLI Notes", "WorldCat NLI Match", "WorldCat Other Libraries",
-        "WorldCat North American Libraries", "WorldCat Notes", "Title", "ISBN"]
+        "NLI Match", "NLI Notes", "WorldCat NLI Match", "WorldCat Other Holdings (Worldwide)",
+        "WorldCat Other Holdings (North America)", "WorldCat Notes", "Title", "ISBN"]
     # The independent NLI search found the book; WorldCat does not report NLI: still "No".
     assert [ws.cell(2, c).value for c in (1, 3, 4, 5, 7, 8)] == [YES, "No", "No", "No", "Unique", ISBN]
     assert "Holding libraries: 1" in ws.cell(2, 6).value

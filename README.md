@@ -2,8 +2,8 @@
 
 Checks the books on your list against two library catalogs:
 
-- **National Library of Israel (NLI):** is the book held by NLI?
-- **OCLC WorldCat:** does the National Library of Israel report a holding in WorldCat, does any library other than Harvard and NLI, and does any other library in North America?
+- **National Library of Israel (NLI):** does NLI hold the book?
+- **OCLC WorldCat:** which institutions report a holding on the book's WorldCat records? The app checks for NLI, for any other institution worldwide, and for any other institution in North America.
 
 Upload a spreadsheet, choose which catalogs to search (**NLI** is selected by default; you can also choose **OCLC WorldCat** or **Both**), and download a copy of your spreadsheet with new columns at the front. The rest of your spreadsheet is unchanged.
 
@@ -16,14 +16,24 @@ Upload a spreadsheet, choose which catalogs to search (**NLI** is selected by de
 
 ### WorldCat columns
 
-| Column | What it shows |
+| Column | The question it answers |
 |---|---|
-| **WorldCat NLI Match** | **Yes:** WorldCat lists NLI as a holding institution. **No:** the holdings were read in full and NLI is not among them. **Review:** this could not be determined. |
-| **WorldCat Other Libraries** | Libraries anywhere other than Harvard and NLI. **Yes:** at least one institution other than Harvard and NLI reports a holding. **No:** the holdings were read in full and no such institution is listed. **Review:** this could not be determined. |
-| **WorldCat North American Libraries** | The same question for the **US, Canada and Mexico** only. **Yes:** an institution there other than Harvard reports a holding. **No:** the holdings were read in full and none of them is in North America. **Review:** this could not be determined. |
-| **WorldCat Notes** | **Review:** the reason first. Then the matched title and OCLC number (or a list, if several records match); **Holding libraries:** the number of different institutions (left out when unknown); whether Harvard's and NLI's holdings were found; the other libraries; and, for qualifying unique books, a line saying so. Then the North American part: the North American libraries (with state or province), the number of holders outside North America by country, and, for North American unique books, a line saying so. Click the cell to open the WorldCat record. |
+| **WorldCat NLI Match** | Does WorldCat list NLI as a holder? |
+| **WorldCat Other Holdings (Worldwide)** | Does any institution other than Harvard and NLI hold the book? |
+| **WorldCat Other Holdings (North America)** | Does any institution in the US, Canada, or Mexico, other than Harvard, hold the book? |
+| **WorldCat Notes** | The details behind the answers (see below). Click the cell to open the WorldCat record. |
+
+The first three columns answer **Yes** (at least one such holder is listed), **No** (the holdings were read in full and none is listed), or **Review** (the app could not tell).
+
+**WorldCat Notes** lists, in this order:
+1. for Review, the reason;
+2. the matched title and OCLC number (or a list, if several records match);
+3. the number of holding institutions, whether Harvard and NLI were found, the other holders, and, for qualifying unique books, a line saying so;
+4. the North America part: the other holders in North America (with state or province), the number of holders outside North America by country, and, for North American unique books, a line saying so.
 
 "WorldCat NLI Match" comes **only from WorldCat**. It can differ from the NLI search: NLI's own catalog and its WorldCat holdings are not always in step.
+
+### Colors
 
 Only the new columns are colored. Your original columns keep their formatting.
 
@@ -31,10 +41,11 @@ Only the new columns are colored. Your original columns keep their formatting.
 |---|---|---|---|
 | NLI Match | Green | Red | Yellow |
 | WorldCat NLI Match | Green | Red | Yellow |
-| WorldCat Other Libraries | Green (shared) | Red (qualifying unique) | Yellow |
-| WorldCat North American Libraries | Green (held elsewhere in North America) | Red (North American unique) | Yellow |
+| WorldCat Other Holdings (Worldwide) | Green (shared) | Red (qualifying unique) | Yellow |
+| WorldCat Other Holdings (North America) | Green (shared in North America) | Red (North American unique) | Yellow |
+| WorldCat Notes | not colored | | |
 
-WorldCat Notes is not colored. If Harvard's holding is **not confirmed**, WorldCat Other Libraries and WorldCat North American Libraries are yellow, whatever they say, and the notes say "Harvard: NOT confirmed".
+If Harvard's holding is **not confirmed**, both "Other Holdings" columns are yellow, whatever they say, and the notes say "Harvard: NOT confirmed".
 
 ## Opening the app
 
@@ -66,57 +77,70 @@ If the search is interrupted, click **Search** again. Books already checked are 
 
 ## WorldCat results
 
-Every book on the list is expected to be held by Harvard, but the app still checks that WorldCat lists Harvard. It reads the holding institutions on the WorldCat records for the book's ISBN. If several records list the ISBN (for example, duplicate records), their holdings are combined. Each institution is counted once, as one of:
+### How holders are counted
 
-- **Harvard:** any Harvard OCLC symbol: `HUL` (most Harvard libraries) or one of the Harvard libraries with its own symbol, such as `HVL` (Law), `HFL` (Fine Arts), `DDO` (Dumbarton Oaks), `BHA` (Divinity) and `HMS` (Countway). See *For maintainers* for the full list.
+Every book on the list is expected to be held by Harvard, but the app still checks that WorldCat lists Harvard. It reads the holding institutions on every WorldCat record that lists the book's ISBN. If several records list it (for example, duplicate records), their holdings are combined. Each institution is counted once, as one of:
+
+- **Harvard:** any Harvard OCLC symbol: `HUL` (most Harvard libraries) or a Harvard library with its own symbol, such as `HVL` (Law), `HFL` (Fine Arts), `DDO` (Dumbarton Oaks), `BHA` (Divinity), and `HMS` (Countway). See *For maintainers* for the full list.
 - **NLI:** OCLC symbol `J9U`.
-- **Other libraries:** every other symbol.
+- **Other holders:** every other symbol, including vendors (such as East View or Ingram), museums, and OCLC test accounts.
 
-**Qualifying unique holding** (this project's definition, not a claim that Harvard has the only copy in the world):
-1. Harvard reports a holding in WorldCat, **and**
-2. no library other than Harvard and/or NLI reports one, **and**
-3. the holdings were read in full and the match is clear.
+For North America, WorldCat also gives each holder's country, as OCLC's two-letter code. The app uses only that code, never the institution's name. North America means the **US, Canada, and Mexico**. US territories such as Guam have their own codes and are not included.
 
-| WorldCat holdings | WorldCat NLI Match | WorldCat Other Libraries | Summary group |
-|---|---|---|---|
-| Harvard + NLI + other libraries | Yes | Yes | Shared holdings |
-| Harvard + NLI only | Yes | No | **Qualifying unique** |
-| Harvard + other libraries, no NLI | No | Yes | Shared holdings |
-| Harvard only | No | No | **Qualifying unique** |
-| Harvard not listed | from the holdings | from the holdings | Review |
-| Anything uncertain | Review where uncertain | Review where uncertain | Review (unless sharing is proven) |
+### Unique: worldwide and in North America
 
-**Yes** needs only proof, so if another library is listed, the book is shared even if some other holdings could not be read. **No** needs the full holdings; anything uncertain is **Review**, never No.
+These are this project's definitions, not a claim that Harvard has the only copy:
 
-**North American unique** uses the same rule, counting only holders in the US, Canada or Mexico. WorldCat lists each holder's country (OCLC's two-letter code), and the app uses only that, never the library's name. US territories such as Guam have their own codes and are not included. Vendors and OCLC test accounts in North America (for example East View or Ingram) count like any other holder. A holder without a usable country code makes the result **Review**, since it could be in North America.
+- **Qualifying unique:** Harvard holds the book, no institution other than Harvard and/or NLI does, and the holdings were read in full.
+- **North American unique:** Harvard holds the book, no other institution in the US, Canada, or Mexico does, and the holdings and every holder's country were read in full. NLI is outside North America.
 
-Common reasons for **Review**:
-- Harvard's holding is not confirmed: no recognized Harvard symbol among the holders. Harvard's holding may be missing from WorldCat.
+| Holders listed in WorldCat | NLI Match | Other Holdings (Worldwide) | Other Holdings (North America) | Worldwide group | North America group |
+|---|---|---|---|---|---|
+| Harvard only | No | No | No | **Qualifying unique** | **North American unique** |
+| Harvard + NLI | Yes | No | No | **Qualifying unique** | **North American unique** |
+| Harvard + a library in Turkey | No | Yes | No | Shared holdings | **North American unique** |
+| Harvard + a US, Canadian, or Mexican library | No | Yes | Yes | Shared holdings | Shared holdings in North America |
+| Harvard not listed | from the holdings | from the holdings | from the holdings | Review | Review |
+| Anything uncertain | Review where uncertain | Review where uncertain | Review where uncertain | Review (unless sharing is proven) | Review (unless sharing is proven) |
+
+**Yes** needs only proof, so if another holder is listed, the book is shared even if some other holdings could not be read. **No** needs the full holdings; anything uncertain is **Review**, never No.
+
+### Review
+
+Common reasons:
+- Harvard's holding is not confirmed: no Harvard symbol among the holders. Harvard's holding may be missing from WorldCat.
 - No OCLC record lists this ISBN.
 - The holdings could not be fully read: the record has no holdings information, a holding lacks an institution symbol, the record is too large to send, or it is deleted or unreadable.
 - The records found do not list this exact ISBN (possibly a related edition).
 - WorldCat returned more than 10 records for this ISBN.
 - The connection failed or the login was rejected. (A failed search is never reported as "no record found"; search again later.)
 - The ISBN is missing or invalid.
+- North America only: a holder has no usable country code, so it could be in North America.
 - NLI's symbol is not configured (see *For maintainers*), so non-Harvard holders cannot be sorted.
 
-**The summary** after a WorldCat search shows:
+When only the North America result is Review, the notes explain why in a line starting "North America: Review:".
+
+### The summary
+
+After a WorldCat search, the app shows:
 - **Worldwide:** **Qualifying Unique**, **Shared Holdings**, and **Review**. Every book is in exactly one of these, so they add up to 100%.
-- **North America:** **North American Unique**, **Held Elsewhere In North America**, and **Review**, which also add up to 100%.
+- **North America:** **North American Unique**, **Shared Holdings in North America**, and **Review**, which also add up to 100%.
 - **NLI reported in WorldCat**, counted separately. These books also appear in the groups above.
+
 All percentages are out of **all book rows processed**.
 
-**How to read "Qualifying unique":**
+### How to read "unique"
+
 - It covers the WorldCat records that list this ISBN. **Other editions**, translations, or reprints of the work may be held elsewhere. It is **not** WorldCat.org's "editions in libraries" figure, which this app does not try to reproduce.
-- Institutions are told apart by their OCLC symbol, not their name. The result is only as good as the lists of Harvard and NLI symbols. A symbol not on those lists counts as another library, even if its name looks like Harvard or NLI; the notes flag such names with "Check:".
+- Institutions are told apart by their OCLC symbol, not their name. The result is only as good as the lists of Harvard and NLI symbols. A symbol not on those lists counts as another holder, even if its name looks like Harvard or NLI; the notes flag such names with "Check:".
 - It counts **institutions**, not copies.
 - NLI **not** being reported in WorldCat does not mean NLI lacks the book. Use the NLI search for that.
-- Missing or incomplete holdings **never** produce "Qualifying unique".
+- Missing or incomplete holdings **never** produce a unique result.
 
 ## Good to know
 
 - ISBN-10 and ISBN-13 are both accepted, with or without hyphens.
-- A cell may contain several ISBNs, separated by `,` `;` `/` or line breaks.
+- A cell may contain several ISBNs, separated by `,`, `;`, `/`, or line breaks.
   - **NLI:** the book is **Yes** if any of them is found.
   - **WorldCat:** the holdings for all of them are combined, as for one ISBN.
 - ISBNs separated only by spaces, or with extra text such as `ISBN 978…` or `978… (pbk.)`, are treated as invalid. Remove the extra text before uploading.
@@ -148,16 +172,16 @@ All percentages are out of **all book rows processed**.
 - **WorldCat connection:** OCLC Z39.50 Cataloging at `zcat.oclc.org:210/OLUCWorldCat`. The app logs in with the OCLC cataloging authorization and password (sent as Z39.50 idPass user ID and password). It searches Bib-1 use attribute 7 (ISBN) with the ISBN-13; the ISBN-10 is searched only if the ISBN-13 finds nothing. (In a live test of 205 ISBNs, both forms always returned the same records, so searching both only downloaded every record twice.) It retrieves each hit separately as USMARC with element set `FA` (all holdings). It requests UTF-8 and falls back to decoding MARC-8.
 - **Rule for WorldCat** (`evaluate()` in `worldcat_z3950.py`):
   - Only records that list the ISBN in their own 020 $a count as matches.
-  - Holdings come from the MARC **948** fields: `$c` is the OCLC symbol and `$d` the institution name. Symbols are deduplicated, ignoring case. Institutions are identified by `$c` only.
+  - Holdings come from the MARC **948** fields: `$a` is the country, `$b` the state or province, `$c` the OCLC symbol, and `$d` the institution name. Symbols are deduplicated, ignoring case. Institutions are identified by `$c` only.
   - Holdings of all matching records (and of all ISBNs in one cell) are pooled. Each symbol is Harvard if it is in `HARVARD_SYMBOLS`, else NLI if it is in `NLI_SYMBOLS` (currently `J9U`), else another library.
   - "Complete" means everything was read in full: every hit retrieved, every search completed, and every matching record readable. A record's holdings count as not fully read when it has no 948 fields, has a 948 missing `$c`, is 99,000 bytes or more (OCLC caps records at 105,000 bytes), is reported by OCLC as too large, or is deleted or unreadable.
   - **WorldCat NLI Match:** Yes if an NLI symbol is listed. No if complete and none is listed (and `NLI_SYMBOLS` is set, or there are no non-Harvard holders). Otherwise Review.
-  - **WorldCat Other Libraries:** Yes if another symbol is listed (and `NLI_SYMBOLS` is set). No if complete and none is listed. Otherwise Review.
-  - **Qualifying unique:** a Harvard symbol and WorldCat Other Libraries = No. **Shared holdings:** a Harvard symbol and WorldCat Other Libraries = Yes. **Review:** everything else.
-  - **WorldCat North American Libraries** (`_north_america()`): each non-Harvard symbol's country is its 948 `$a`, if it is one two-letter code across all records (missing, malformed or conflicting = unknown). Yes if any symbol is in `NORTH_AMERICA` (`US`, `CA`, `MX`). No if every record's holdings were read, no country is unknown, and no 948 without a symbol (`$c`) could be in North America. Otherwise Review. **North American unique** / **Held elsewhere in North America** need a Harvard symbol, as above.
+  - **WorldCat Other Holdings (Worldwide):** Yes if another symbol is listed (and `NLI_SYMBOLS` is set). No if complete and none is listed. Otherwise Review.
+  - **Qualifying unique:** a Harvard symbol and Other Holdings (Worldwide) = No. **Shared holdings:** a Harvard symbol and Other Holdings (Worldwide) = Yes. **Review:** everything else.
+  - **WorldCat Other Holdings (North America)** (`_north_america()`): each non-Harvard symbol's country is its 948 `$a`, if it is one two-letter code across all records (missing, malformed, or conflicting = unknown). Yes if any symbol is in `NORTH_AMERICA` (`US`, `CA`, `MX`). No if every record's holdings were read, no country is unknown, and no 948 without a symbol (`$c`) could be in North America. Otherwise Review. **North American unique** and **Shared holdings in North America** need a Harvard symbol, as above.
   - The result object also exposes `harvard_holding_confirmed`, `nli_holding_confirmed`, `other_holding_institutions`, `other_libraries_count` (None when not reliable), and `holdings_complete`.
 - **Institution symbols** (`worldcat_z3950.py`; not secrets):
-  - `HARVARD_SYMBOLS`: `HUL`, `BHA`, `DDO`, `HCH`, `HFL`, `HMS`, `HMZ`, `HTV`, `HVL`, `MHUAM`, `SQD`: every current symbol in Harvard Library's "Alma to OCLC Symbol Mapping" (staff wiki, current as of 2021), except the administrative `SYS`. Symbols retired into `HUL` (such as `HLS`, `HHG`, `HMY`) are left out on purpose: if one still appears, it counts as another library and the notes flag it with "Check:".
+  - `HARVARD_SYMBOLS`: `HUL`, `BHA`, `DDO`, `HCH`, `HFL`, `HMS`, `HMZ`, `HTV`, `HVL`, `MHUAM`, and `SQD`: every current symbol in Harvard Library's "Alma to OCLC Symbol Mapping" (staff wiki, current as of 2021), except the administrative `SYS`. Symbols retired into `HUL` (such as `HLS`, `HHG`, and `HMY`) are left out on purpose: if one still appears, it counts as another holder and the notes flag it with "Check:".
   - `NLI_SYMBOLS = ("J9U",)`. `J9U` is listed for the National Library of Israel, Jerusalem, in OCLC's [directory of members](https://www.oclc.org/en/contacts/libraries.html), and is also NLI's code in VIAF. Live searches confirmed it: NLI catalog records carry the OCLC numbers of WorldCat records that list `J9U`. **Do not add `NLI`:** that OCLC symbol belongs to Nobles County Library in Minnesota. If `NLI_SYMBOLS` is left empty, any book with a non-Harvard holder goes to Review instead of risking a wrong answer.
 - **Read-only:** `worldcat_z3950.ALLOWED_COMMANDS` lists the only `yaz-client` commands the app may send. Any other command, such as `update`, `itemorder`, or `xmles` (Extended Services), is refused before it reaches OCLC. The app never changes WorldCat records or holdings.
 - **Pacing (WorldCat):** one connection per run, 1 second between lookups, a 60-second timeout per request, and at most 3 attempts per lookup. After 5 failed searches in a row, the run stops. A rejected login stops WorldCat searching immediately. A failed search is never reported as "no record found".
@@ -179,7 +203,6 @@ Never commit the login, put it in code, or paste it into issues, chats, or scree
 
 ### Other maintenance notes
 
-- **Experiments:** `experiments/` holds command-line scripts for testing a North American scope for WorldCat (see `experiments/README.md`). They do not change the app.
 - **Tests:** `.venv/bin/pip install -r requirements-dev.txt`, then `.venv/bin/python -m pytest`. Tests run offline, and WorldCat is tested with mock MARC records and a fake `yaz-client`. Add `NLI_LIVE_TESTS=1` to also query NLI. There is no automated live WorldCat test.
 - **Hosting:** Streamlit Community Cloud, with YAZ installed via `packages.txt`.
   - **Official:** [librarysearch.streamlit.app](https://librarysearch.streamlit.app), deployed from [hljd/library-catalog-isbn-search](https://github.com/hljd/library-catalog-isbn-search). This is the link to give library staff.
@@ -196,7 +219,7 @@ Never commit the login, put it in code, or paste it into issues, chats, or scree
 - **Known limits:**
   - Formulas in an uploaded sheet are not adjusted for the inserted columns.
   - More than 20 NLI records, or more than 10 WorldCat records, for one ISBN goes to review.
-  - WorldCat results cover the records for the ISBN, not other editions (see [How to read "Qualifying unique"](#worldcat-results)).
+  - WorldCat results cover the records for the ISBN, not other editions (see [How to read "unique"](#how-to-read-unique)).
   - Not yet verified against the live OCLC service:
     - the exact text of OCLC's login-rejection and "record too large" responses
     - whether OCLC accepts UTF-8 negotiation

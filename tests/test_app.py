@@ -81,7 +81,7 @@ def test_worldcat_caption_explains_the_login(app):
     app.radio[0].set_value("Both").run()
     captions = " ".join(c.value for c in app.caption)
     assert "WorldCat NLI Match: green = yes, NLI reported · red = no · yellow = review" in captions
-    assert "WorldCat North American Libraries (US, Canada & Mexico, excl. Harvard)" in captions
+    assert "WorldCat Other Holdings (North America), excl. Harvard; US, Canada, and Mexico only" in captions
     assert "green = yes, shared · red = no, qualifying unique" in captions
     assert "asked for the OCLC authorization and password each time" in captions
     assert "other editions of the work are not checked" not in captions  # shown after a search
@@ -98,11 +98,11 @@ def test_login_runs_the_search_and_is_not_kept(app):
                                              [(wc.NA_UNIQUE, 1, 1.0), (wc.NA_SHARED, 0, 0.0),
                                               (wc.REVIEW, 0, 0.0)])
     preview = completed["preview"][0]
-    assert preview["WorldCat NLI Match"] == "No" and preview["WorldCat Other Libraries"] == "No"
+    assert preview["WorldCat NLI Match"] == "No" and preview["WorldCat Other Holdings (Worldwide)"] == "No"
     assert "Qualifying unique" in preview["WorldCat Notes"]
-    assert preview["WorldCat North American Libraries"] == "No"
+    assert preview["WorldCat Other Holdings (North America)"] == "No"
     assert [m.label for m in app.metric] == ["Qualifying Unique", "Shared Holdings", "Review",
-                                             "North American Unique", "Held Elsewhere In North America",
+                                             "North American Unique", "Shared Holdings in North America",
                                              "Review"]
     assert any("NLI reported in WorldCat:** 0 of 1 book" in m.value for m in app.markdown)
     captions = " ".join(c.value for c in app.caption)

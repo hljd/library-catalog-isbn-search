@@ -283,7 +283,7 @@ class YazSession:
             raise
 
     def _configure(self):
-        """Log in, connect and choose the record format (NLI settings)."""
+        """Log in, connect, and choose the record format (NLI settings)."""
         self.command(f"authentication {USERNAME}/{PASSWORD}", 5)
         lines = self.command(f"open {HOST}:{PORT}/{DATABASE}", self.connect_timeout)
         if not any("Connection accepted" in line for line in lines):

@@ -6,6 +6,6 @@ __pycache__/
 .DS_Store
 .streamlit/secrets.toml
 .env
-experiments/output/
-/experiments/turkish-test-200.xlsx
-/experiments/cjk-test-200.xlsx
+# Local experiments (kept out of the repository)
+/experiments/
+/tests/test_experiments.py

@@ -27,12 +27,12 @@ FILLS = {
     NO: PatternFill("solid", fgColor="F7D9D9"),      # red
     REVIEW: PatternFill("solid", fgColor="FFF0BD"),  # yellow
 }
-WORLDCAT_HEADERS = ("WorldCat NLI Match", "WorldCat Other Libraries", "WorldCat North American Libraries",
-                    "WorldCat Notes")
+WORLDCAT_HEADERS = ("WorldCat NLI Match", "WorldCat Other Holdings (Worldwide)",
+                    "WorldCat Other Holdings (North America)", "WorldCat Notes")
 # WorldCat uses the same green/red/yellow palette as NLI (and the division's
 # other apps). "WorldCat NLI Match" is colored by its own value.
 NLI_IN_WORLDCAT_FILLS = {wc.YES: FILLS[YES], wc.NO: FILLS[NO], wc.UNSURE: FILLS[REVIEW]}
-# "WorldCat Other Libraries" and "WorldCat North American Libraries" follow
+# The two "WorldCat Other Holdings" columns follow
 # their category, which is the column's own value except when Harvard is not
 # confirmed (always review). "WorldCat Notes" is not colored.
 CATEGORY_FILLS = {
@@ -305,7 +305,7 @@ def combine_row(plan, results):
 # --------------------------------------------------------------------------
 
 def insert_output_columns(sheet, count):
-    """Insert `count` columns at A, shifting merged ranges, widths and links too.
+    """Insert `count` columns at A, shifting merged ranges, widths, and links too.
 
     (openpyxl moves cell values but not these layout definitions, and a
     moved cell's hyperlink would still point at its old address.)
@@ -437,7 +437,7 @@ def render_workbook(workbook, sheet_name, row_results, header_row=1):
 
 
 def process_sheet(sheet, rows, isbn_col, search, cache=None, progress=None):
-    """Plan, search and combine. Returns (row_results, stopped_message)."""
+    """Plan, search, and combine. Returns (row_results, stopped_message)."""
     plans, keys = plan_rows(sheet, rows, isbn_col)
     results, stopped = run_searches(keys, search, cache, progress)
     return {row: combine_row(plan, results) for row, plan in plans.items()}, stopped

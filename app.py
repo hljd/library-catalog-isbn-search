@@ -49,10 +49,14 @@ FILE_PREFIXES = {("NLI",): "NLI_Checked", ("WorldCat",): "WorldCat_Checked",
 MAX_LOGIN_ATTEMPTS = 3
 
 
+SMALL_WORDS = {"in", "of", "and", "the"}
+
+
 def title_case(status):
-    """On screen, statuses read as titles ("Shared Holdings"); the
-    spreadsheet keeps the stored wording ("Shared holdings")."""
-    return status.title()
+    """On screen, statuses read as titles ("Shared Holdings in North America");
+    the spreadsheet keeps the stored wording ("Shared holdings in North America")."""
+    words = status.split()
+    return " ".join(w if i and w in SMALL_WORDS else w[:1].upper() + w[1:] for i, w in enumerate(words))
 
 
 st.set_page_config(page_title="Library Catalog ISBN Search", layout="centered")
@@ -71,10 +75,10 @@ if "NLI" in catalogs:
     st.caption("NLI: green = yes, NLI has it · red = no match found · yellow = review")
 if "WorldCat" in catalogs:
     st.caption("WorldCat NLI Match: green = yes, NLI reported · red = no · yellow = review")
-    st.caption("WorldCat Other Libraries (excl. Harvard & NLI): green = yes, shared · red = no, qualifying unique · "
-               "yellow = review (including Harvard not confirmed)")
-    st.caption("WorldCat North American Libraries (US, Canada & Mexico, excl. Harvard): green = yes, held "
-               "elsewhere in North America · red = no, North American unique · yellow = review")
+    st.caption("WorldCat Other Holdings (Worldwide), excl. Harvard & NLI: green = yes, shared · "
+               "red = no, qualifying unique · yellow = review (including Harvard not confirmed)")
+    st.caption("WorldCat Other Holdings (North America), excl. Harvard; US, Canada, and Mexico only: "
+               "green = yes, shared in North America · red = no, North American unique · yellow = review")
 
 try:
     yaz_path = find_yaz_client()
@@ -374,7 +378,7 @@ if completed:
         st.write(f"**{total}** {'book' if total == 1 else 'books'} searched in WorldCat (every book row in "
                  "the list; all percentages below use this number as the denominator).")
         for heading, categories in (("Worldwide (besides Harvard and NLI)", groups),
-                                    ("North America (US, Canada and Mexico, besides Harvard)", na_groups)):
+                                    ("North America (US, Canada, and Mexico; besides Harvard)", na_groups)):
             st.write(f"**{heading}**")
             for column, (label, n, share) in zip(st.columns(len(categories)), categories):
                 column.metric(title_case(label), n)
@@ -388,7 +392,7 @@ if completed:
                    "Harvard and NLI reports a holding on any WorldCat record that lists the book's ISBN. "
                    "Other editions of the work may be held elsewhere, and one holding does not mean only "
                    "one physical copy exists. “North American Unique” means the same, counting only "
-                   "institutions in the US, Canada and Mexico (NLI is outside North America). “Review” "
+                   "institutions in the US, Canada, and Mexico (NLI is outside North America). “Review” "
                    "includes books whose Harvard holding is not confirmed.")
     st.dataframe(completed["preview"], hide_index=True)
     st.download_button("Download Excel file", data=completed["output"],
