@@ -210,3 +210,48 @@ def test_overlap_section_with_no_other_holders(app):
     submit(open_login(app), AUTHORIZATION, PASSWORD)       # the fixture's book: Harvard only
     assert "Collection Overlap Analysis" in [h.value for h in app.subheader]
     assert any("no overlap to show" in i.value for i in app.info)
+
+
+def search_both(app, monkeypatch):
+    """Run a Both search, keeping every workbook the page builds."""
+    import spreadsheet_processor
+    built, original = [], spreadsheet_processor.render_groups
+
+    def keep(*args, **kwargs):
+        output = original(*args, **kwargs)
+        built.append(output[0])
+        return output
+    monkeypatch.setattr(spreadsheet_processor, "render_groups", keep)
+    app.run()
+    app.radio[0].set_value("Both").run()
+    app.file_uploader[0].upload("books.csv", f"Title,ISBN\nOrigins,{ISBN}\n".encode(), "text/csv").run()
+    next(b for b in app.button if b.label == "Search NLI and WorldCat").click().run()
+    submit(app, AUTHORIZATION, PASSWORD)
+    return built
+
+
+def test_nli_results_can_be_downloaded_if_worldcat_fails(app, monkeypatch):
+    """In a Both search, the NLI file is offered once NLI is done, and stays if WorldCat then fails."""
+    import io
+    from openpyxl import load_workbook
+    from spreadsheet_processor import OUTPUT_HEADERS
+
+    def broken(self, isbn):
+        raise RuntimeError("connection dropped")
+    monkeypatch.setattr(wc.WorldCatClient, "search_isbn", broken)
+    built = search_both(app, monkeypatch)
+    assert "unexpected error" in app.error[0].value
+    button = next(b for b in app.get("download_button") if b.label == "Download NLI results")
+    assert button.proto.ignore_rerun                       # clicking it does not stop the search
+    assert any("can be downloaded now" in c.value for c in app.caption)
+    (nli_file,) = built
+    sheet = load_workbook(io.BytesIO(nli_file)).active
+    assert [c.value for c in sheet[1]] == list(OUTPUT_HEADERS) + ["Title", "ISBN"]
+
+
+def test_early_nli_download_is_removed_when_both_finish(app, monkeypatch):
+    built = search_both(app, monkeypatch)
+    assert not app.exception and not app.error
+    assert len(built) == 2                                 # the NLI-only file, then the combined one
+    labels = [b.label for b in app.get("download_button")]
+    assert "Download NLI results" not in labels and labels[-1] == "Download Excel file"

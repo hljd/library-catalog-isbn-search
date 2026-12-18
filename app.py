@@ -45,6 +45,7 @@ BUTTON_LABELS = {("NLI",): "Search NLI", ("WorldCat",): "Search WorldCat",
                  ("NLI", "WorldCat"): "Search NLI and WorldCat"}
 FILE_PREFIXES = {("NLI",): "NLI_Checked", ("WorldCat",): "WorldCat_Checked",
                  ("NLI", "WorldCat"): "Catalogs_Checked"}
+FULL_NAMES = {"NLI": "National Library of Israel", "WorldCat": "OCLC WorldCat"}
 # Rejected OCLC logins allowed per browser session, so repeated wrong guesses
 # do not get the account locked. (A page reload starts a new session.)
 MAX_LOGIN_ATTEMPTS = 3
@@ -188,6 +189,29 @@ if st.session_state.get("result_signature") != signature:
 button = BUTTON_LABELS[catalogs]
 
 
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def offer_nli_file(container, row_results):
+    """In a two-catalog search, offer the NLI results while WorldCat is still searched.
+
+    Built from a fresh copy of the upload (render_groups changes the workbook
+    it is given). Clicking does not rerun the page, so the search goes on.
+    """
+    try:
+        fresh = read_input(uploaded.name, contents, encoding, delimiter, {})
+        output, _ = render_groups(fresh, sheet_name, [nli_group(row_results)], header_row)
+    except Exception:
+        logging.exception("NLI-only export failed")
+        return
+    with container.container():
+        st.caption("The National Library of Israel search is finished. Its results can be downloaded now, "
+                   "before the WorldCat search ends.")
+        st.download_button("Download NLI results", data=output, mime=XLSX_MIME, on_click="ignore",
+                           file_name=f"{FILE_PREFIXES[('NLI',)]}_{Path(uploaded.name).stem}.xlsx",
+                           key="nli_early_download")
+
+
 def run_search(worldcat_client=None):
     """Search the chosen catalogs, showing progress where this is called.
 
@@ -198,6 +222,7 @@ def run_search(worldcat_client=None):
     st.session_state.pop("completed", None)
     bar = st.progress(0.0)
     phase_text, count_text, timer_text, status_text = st.empty(), st.empty(), st.empty(), st.empty()
+    early_download = st.empty()
     started = time.perf_counter()
 
     def make_progress(to_search):
@@ -227,7 +252,7 @@ def run_search(worldcat_client=None):
     try:
         for step, name in enumerate(catalogs, 1):
             if len(catalogs) > 1:
-                phase_text.write(f"**Step {step} of {len(catalogs)}: {name}**")
+                phase_text.write(f"**Step {step} of {len(catalogs)}: {FULL_NAMES[name]}**")
             bar.progress(0.0)
             to_search = sum(1 for key in unique_isbns if key not in caches[name])
             if name == "NLI":
@@ -238,6 +263,8 @@ def run_search(worldcat_client=None):
                 groups.append(nli_group(row_results))
                 preview_columns["NLI"] = {row: {"NLI Match": title_case(r.status), "NLI Notes": r.notes}
                                           for row, r in row_results.items()}
+                if len(catalogs) > 1:
+                    offer_nli_file(early_download, row_results)
             else:
                 timer_text.caption("Searching WorldCat…")
                 worldcat_client.status_callback = on_status
@@ -260,7 +287,7 @@ def run_search(worldcat_client=None):
                  f"remembered; click {button} to continue.")
         return False
     elapsed = time.perf_counter() - started
-    for placeholder in (phase_text, count_text, timer_text, status_text):
+    for placeholder in (phase_text, count_text, timer_text, status_text, early_download):
         placeholder.empty()
     bar.empty()
     try:
@@ -322,8 +349,7 @@ def show_overlap(result):
     # The workbook is built only when the button is clicked, from the counts above (no OCLC requests).
     st.download_button("Download overlap report", data=lambda: overlap.report_workbook(result),
                        file_name=f"WorldCat_Overlap_Report_{Path(uploaded.name).stem}.xlsx",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                       key="overlap_report")
+                       mime=XLSX_MIME, key="overlap_report")
     st.caption("The report lists every institution worldwide that holds at least one of the books. Filter its "
                "“North America” column to Yes to see only North American institutions.")
 
@@ -449,5 +475,4 @@ if completed:
     st.dataframe(completed["preview"], hide_index=True)
     st.download_button("Download Excel file", data=completed["output"],
                        file_name=f"{FILE_PREFIXES[completed['catalogs']]}_{Path(uploaded.name).stem}.xlsx",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                       type="primary")
+                       mime=XLSX_MIME, type="primary")
