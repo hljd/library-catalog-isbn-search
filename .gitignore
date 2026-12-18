@@ -6,6 +6,5 @@ __pycache__/
 .DS_Store
 .streamlit/secrets.toml
 .env
-# Local experiments (kept out of the repository)
 /experiments/
 /tests/test_experiments.py

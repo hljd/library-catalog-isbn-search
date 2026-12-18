@@ -156,7 +156,7 @@ def test_any_us_canada_or_mexico_holder_is_held_elsewhere(holder):
 
 
 def test_proof_of_a_north_american_holder_is_enough_even_with_unreadable_records():
-    data = worldcat_record("1", [ISBN], [HUL, YALE]) + worldcat_record("2", [ISBN], [])
+    data = worldcat_record("1", [ISBN], [HUL, YALE]) + worldcat_record("2", [ISBN], [None])  # US, no symbol
     result = na(data)
     assert result.status == wc.SHARED and result.na_status == wc.NA_SHARED
     assert result.na_complete is False
@@ -182,19 +182,13 @@ def test_conflicting_countries_for_one_symbol_are_not_guessed():
     assert result.na_status == wc.REVIEW and result.na_unknown == ["XXX"]
 
 
-def test_record_without_holdings_is_review_for_north_america_too():
+def test_record_listing_no_holders_counts_as_none_for_north_america_too():
     result = na(worldcat_record("1", [ISBN], [HUL, TURKEY]) + worldcat_record("2", [ISBN], []))
-    assert result.status == wc.SHARED            # worldwide: the Turkish holder is proof enough
-    assert result.na_status == wc.REVIEW and "no holdings field" in result.na_reason
-    row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: result}, HARVARD, NLI_SYMBOLS)
-    assert row.notes.splitlines()[-2:] == [
-        "North America: Review: Holdings could not be fully read: OCLC 2: no holdings field (MARC 948); "
-        "not treated as zero holdings",
-        "Outside North America: 1 (TR 1)"]
+    assert (result.status, result.na_status) == (wc.SHARED, wc.NA_UNIQUE)
     alone = na(worldcat_record("1", [ISBN], [HUL]) + worldcat_record("2", [ISBN], []))
+    assert (alone.status, alone.na_status) == (wc.UNIQUE, wc.NA_UNIQUE)
     row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: alone}, HARVARD, NLI_SYMBOLS)
-    assert alone.status == alone.na_status == wc.REVIEW
-    assert not any(line.startswith("North America: Review") for line in row.notes.splitlines())  # same reason
+    assert not any(line.startswith("North America: Review") for line in row.notes.splitlines())
 
 
 def test_holding_without_symbol_is_judged_by_its_country_for_north_america():
@@ -218,10 +212,15 @@ def test_north_american_review_reason_is_added_when_worldwide_is_decided():
     assert "Outside North America: 1 (TR 1)" in lines
 
 
-def test_no_948_is_review_not_unique():
-    result = classify(worldcat_record("1", [ISBN], []))
-    assert result.status == wc.REVIEW and result.holding_count is None
-    assert "not treated as zero" in result.reason
+def test_record_listing_no_holders_counts_as_having_none():
+    """A record with no 948 field lists no holders: read as zero holders, not as unreadable."""
+    extra = worldcat_record("2", [ISBN], [])
+    result = classify(worldcat_record("1", [ISBN], [HUL, NLI]) + extra)
+    assert answers(result) == ("Yes", "No", wc.UNIQUE) and result.holding_count == 2
+    assert classify(worldcat_record("1", [ISBN], [HUL, YALE]) + extra).other_libraries_count == 1
+    only = classify(extra)                        # the only record lists no holders
+    assert answers(only) == ("No", "No", wc.REVIEW) and only.holding_count == 0
+    assert only.reason.startswith("Harvard's holding is not confirmed")   # not "could not be read"
 
 
 def test_948_without_symbol_blocks_uniqueness():
@@ -277,15 +276,15 @@ def test_several_records_without_harvard_are_review():
 
 
 @pytest.mark.parametrize("second", [
-    worldcat_record("2", [ISBN], []),             # no 948 at all
     worldcat_record("2", [ISBN], [None]),         # a 948 with no symbol: could be anyone
+    worldcat_record("2", [ISBN], [], control="xyz"),   # no OCLC number: not trusted
 ])
 def test_unreadable_second_record_blocks_harvard_only(second):
     assert classify(worldcat_record("1", [ISBN], [HUL]) + second).status == wc.REVIEW
 
 
 def test_unreadable_second_record_does_not_undo_shared():
-    data = worldcat_record("1", [ISBN], [HUL, YALE]) + worldcat_record("2", [ISBN], [])
+    data = worldcat_record("1", [ISBN], [HUL, YALE]) + worldcat_record("2", [ISBN], [None])
     result = classify(data)
     assert result.status == wc.SHARED and result.holding_count is None
 
@@ -397,11 +396,10 @@ def test_worldcat_columns_ignore_the_independent_nli_search():
 
 
 @pytest.mark.parametrize("data, expected", [
-    (worldcat_record("1", [ISBN], [HUL, NLI]) + worldcat_record("2", [ISBN], []),
-     ("Yes", "Review", wc.REVIEW)),                       # second record has no 948
+    (worldcat_record("1", [ISBN], [HUL, NLI]) + worldcat_record("2", [ISBN], [None]),
+     ("Yes", "Review", wc.REVIEW)),                       # second record: a 948 without $c
     (worldcat_record("1", [ISBN], [HUL, None]), ("Review", "Review", wc.REVIEW)),  # 948 without $c
     (worldcat_record("1", [ISBN], [HUL, YALE, None]), ("Review", "Yes", wc.SHARED)),  # proof stands
-    (worldcat_record("1", [ISBN], []), ("Review", "Review", wc.REVIEW)),
     (worldcat_record("1", ["9780306406157"], [HUL]), ("Review", "Review", wc.REVIEW)),  # related edition
 ])
 def test_incomplete_or_ambiguous_is_review_never_no(data, expected):
@@ -847,7 +845,7 @@ def test_record_lines_name_the_holdings_problem():
             + worldcat_record("3", [ISBN], [YALE, None], title="Partial"))
     row = wc.combine_row(RowPlan([ISBN], False, ISBN), {ISBN: _result(data)}, HARVARD, NLI_SYMBOLS)
     lines = row.notes.splitlines()
-    assert "OCLC 2: Empty (no holdings field (948))" in lines
+    assert "OCLC 2: Empty (no holding libraries listed; Harvard: no; NLI: no)" in lines
     assert "OCLC 3: Partial (a holding has no institution symbol (948 $c))" in lines
     assert not any("not fully read" in line for line in lines)
 

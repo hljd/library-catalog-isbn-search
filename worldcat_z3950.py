@@ -50,7 +50,9 @@ The summary category (`status`) is Qualifying unique, Shared holdings, or
 Review (see `evaluate`); for North America (`na_status`) it is North
 American unique, Shared holdings in North America, or Review. This is about
 the records for this ISBN, not every edition of the work, and one holding
-institution does not mean one physical copy. Missing or incomplete holdings are never read as zero holdings.
+institution does not mean one physical copy. A record that lists no holders
+counts as having none, but holdings that could not be read (or a holder
+without a symbol) are never read as zero holdings.
 NLI's absence from WorldCat says nothing about NLI's own catalog, which the
 separate NLI search checks.
 """
@@ -281,8 +283,6 @@ def summarize_record(marc, size=0):
         record.problem = (f"the record is very large ({size:,} bytes, near OCLC's size limit), "
                           "so its holdings may be truncated")
         record.issue = "record too large; holdings may be cut off"
-    elif not record.holdings_fields:
-        record.issue = "no holdings field (948)"
     elif record.incomplete:
         record.issue = "a holding has no institution symbol (948 $c)"
     return record
@@ -356,12 +356,13 @@ class WorldCatResult:
 
 
 def _unreadable(record):
-    """Why this record's holdings cannot be fully trusted ('' if they can)."""
+    """Why this record's holdings cannot be fully trusted ('' if they can).
+
+    A record that lists no holders (no 948 field) is read as having none:
+    it is complete, with zero holding institutions.
+    """
     if record.problem:
         return f"OCLC {record.oclc_number or '?'}: {record.problem}"
-    if not record.holdings_fields:
-        return (f"OCLC {record.oclc_number}: no holdings field (MARC 948); "
-                "not treated as zero holdings")
     if record.incomplete:
         return f"OCLC {record.oclc_number}: some holdings (MARC 948) lack an institution symbol ($c)"
     return ""
@@ -369,20 +370,31 @@ def _unreadable(record):
 
 def _na_unreadable(record):
     """As `_unreadable`, but a 948 without a symbol ($c) is judged by its country."""
-    if record.problem or not record.holdings_fields:
-        return _unreadable(record)
-    return ""
+    return _unreadable(record) if record.problem else ""
 
 
-def country_of(records, symbol):
-    """The holder's one usable country code (948 $a), or '' if missing,
-    malformed or conflicting between records. Never guessed."""
-    values = {h.country for r in records for h in r.holdings if h.symbol == symbol}
+def _usable_country(values):
+    """The one usable country code among `values`, or '' (never guessed)."""
     if len(values) == 1:
         (value,) = values
         if COUNTRY_CODE.fullmatch(value):
             return value
     return ""
+
+
+def countries_of(records):
+    """{symbol: its one usable country code (948 $a), or '' if missing,
+    malformed or conflicting between records}, in one pass."""
+    seen = {}
+    for record in records:
+        for holding in record.holdings:
+            seen.setdefault(holding.symbol, set()).add(holding.country)
+    return {symbol: _usable_country(values) for symbol, values in seen.items()}
+
+
+def country_of(records, symbol):
+    """One holder's usable country code (see `countries_of`)."""
+    return _usable_country({h.country for r in records for h in r.holdings if h.symbol == symbol})
 
 
 def _harvard_missing(count):
@@ -474,7 +486,8 @@ def _north_america(result, records, harvard_set, problems, blockers, pooled_coun
     """
     region = set(NORTH_AMERICA)
     others = [s for s in dict.fromkeys(s for r in records for s in r.symbols) if s not in harvard_set]
-    countries = {s: country_of(records, s) for s in others}
+    known = countries_of(records)
+    countries = {s: known[s] for s in others}
     result.na_others = [s for s in others if countries[s] in region]
     result.na_unknown = [s for s in others if not countries[s]]
     outside = Counter(countries[s] for s in others if countries[s] and countries[s] not in region)
@@ -745,6 +758,11 @@ class WorldCatRow:
     url: str | None = None
     north_american: str = UNSURE   # YES / NO / UNSURE
     na_status: str = REVIEW        # NA_UNIQUE / NA_SHARED / REVIEW (coloring of its column)
+    # For the collection overlap analysis (overlap.py): the matching records
+    # (the same objects the search returned; nothing is copied) and whether
+    # all of their holdings were read.
+    records: tuple = field(default=(), repr=False, compare=False)
+    holdings_complete: bool = False
 
 
 def _short(title):
@@ -785,7 +803,8 @@ def _record_line(record, harvard_symbols, nli_symbols):
     else:
         count, held = len(record.symbols), set(record.symbols)
         harvard = "yes" if _symbols(harvard_symbols) & held else "no"
-        holdings = f"{count} holding {'library' if count == 1 else 'libraries'}; Harvard: {harvard}"
+        holdings = (f"{count} holding {'library' if count == 1 else 'libraries'}" if count
+                    else "no holding libraries listed") + f"; Harvard: {harvard}"
         if nli_symbols:
             holdings += f"; NLI: {'yes' if _symbols(nli_symbols) & held else 'no'}"
     return f"OCLC {record.oclc_number or '?'}: {_short(record.title)} ({holdings})"
@@ -903,7 +922,8 @@ def combine_row(plan, results, harvard_symbols, nli_symbols=NLI_SYMBOLS):
     if plan.invalid:
         lines.append("The ISBN cell also contains an invalid ISBN")
     return WorldCatRow(pooled.status, pooled.nli_in_worldcat, pooled.other_libraries,
-                       "\n".join(lines), _url(pooled), pooled.north_american, pooled.na_status)
+                       "\n".join(lines), _url(pooled), pooled.north_american, pooled.na_status,
+                       tuple(pooled.records), pooled.holdings_complete)
 
 
 def summary(rows):

@@ -158,3 +158,58 @@ def test_blank_login_is_refused_without_connecting(app, tmp_path):
     submit(open_login(app), "", "")
     assert "Enter both" in app.error[0].value
     assert not (tmp_path / "yaz.log").exists()  # WorldCat was never contacted
+
+
+def test_collection_overlap_section_and_report_need_no_more_requests(app, tmp_path, monkeypatch):
+    """The overlap section and report come from the finished search: no new OCLC requests."""
+    import io
+    from openpyxl import load_workbook
+    import overlap
+    from spreadsheet_processor import WORLDCAT_HEADERS
+    shared = tmp_path / "shared.mrc"
+    shared.write_bytes(worldcat_record("222", [ISBN], [
+        ("HUL", "Harvard Univ Libr"), ("HVL", "Harvard Law"), ("YUS", "Yale Univ Libr", "US", "CT"),
+        ("J9U", "National Library of Israel"), ("BLX", "British Libr", "GB", None)], title="Origins"))
+    monkeypatch.setenv("FAKE_YAZ_HITS", json.dumps({ISBN: [str(shared)], "0299284948": [str(shared)]}))
+    app.run()
+    app.radio[0].set_value("OCLC WorldCat").run()
+    app.file_uploader[0].upload("books.csv", f"Title,ISBN\nOrigins,{ISBN}\nOrigins again,{ISBN}\n".encode(),
+                                "text/csv").run()
+    next(b for b in app.button if b.label == "Search WorldCat").click().run()
+    submit(app, AUTHORIZATION, PASSWORD)
+    assert not app.exception and not app.error
+    log = tmp_path / "yaz.log"
+    searches = log.read_text().count("CMD find")
+    assert searches == 1                                   # one ISBN, searched once
+
+    assert "Collection Overlap Analysis" in [h.value for h in app.subheader]
+    completed = app.session_state["completed"]
+    result = completed["overlap"]
+    assert result.total_books == 1                          # two rows, one book
+    assert [(i.symbol, i.books) for i in result.institutions] == [("BLX", 1), ("J9U", 1), ("YUS", 1)]
+    tables = [t.value for t in app.dataframe if "Institution" in t.value.columns]
+    na_table, world_table = tables
+    assert list(na_table["Institution"]) == ["Yale Univ Libr"]
+    assert list(world_table["Institution"]) == ["British Libr", "National Library of Israel", "Yale Univ Libr"]
+    assert list(world_table["Overlap"]) == [100.0] * 3
+    assert any("**1** distinct book" in m.value for m in app.markdown)
+    assert [b.label for b in app.get("download_button")] == ["Download overlap report",
+                                                              "Download Excel file"]
+    report = load_workbook(io.BytesIO(overlap.report_workbook(result)))   # what the button builds
+    assert report.sheetnames == ["Worldwide Institutions"]
+    assert [r[1] for r in report.active.iter_rows(min_row=2, values_only=True)] == ["BLX", "J9U", "YUS"]
+
+    # The main download is unchanged: the four WorldCat columns, then the uploaded columns.
+    main = load_workbook(io.BytesIO(completed["output"])).active
+    assert [c.value for c in main[1]] == list(WORLDCAT_HEADERS) + ["Title", "ISBN"]
+
+    app.run()                                              # showing the results (and the downloads) again
+    assert not app.exception
+    assert log.read_text().count("CMD find") == searches   # ... sends nothing to OCLC
+    assert "Collection Overlap Analysis" in [h.value for h in app.subheader]
+
+
+def test_overlap_section_with_no_other_holders(app):
+    submit(open_login(app), AUTHORIZATION, PASSWORD)       # the fixture's book: Harvard only
+    assert "Collection Overlap Analysis" in [h.value for h in app.subheader]
+    assert any("no overlap to show" in i.value for i in app.info)

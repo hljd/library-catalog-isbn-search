@@ -59,7 +59,7 @@ If the page says the app has gone to sleep, click the button to wake it up and w
 2. **Upload** an Excel (`.xlsx`) or `.csv` file.
 3. **Check the selections:** worksheet, header row (the row with column names), and ISBN column. The app usually picks these correctly. It then tells you how many book rows it found.
 4. Click **Search**. For WorldCat (or Both), a login window opens: enter the OCLC cataloging authorization and password, then click **Log in and search**. The search runs inside that window; keep the page open. NLI takes about 1 second per ISBN. WorldCat is slower (roughly 1–2 seconds per ISBN) because it is searched more cautiously.
-5. Review the summary, then click **Download Excel file**.
+5. Review the summary, then click **Download Excel file**. After a WorldCat search you can also click **Download overlap report** (see [Collection overlap analysis](#collection-overlap-analysis)).
 
 If the search is interrupted, click **Search** again. Books already checked are not searched again.
 
@@ -100,17 +100,19 @@ These are this project's definitions, not a claim that Harvard has the only copy
 | Harvard + NLI | Yes | No | No | **Qualifying unique** | **North American unique** |
 | Harvard + a library in Turkey | No | Yes | No | Shared holdings | **North American unique** |
 | Harvard + a US, Canadian, or Mexican library | No | Yes | Yes | Shared holdings | Shared holdings in North America |
-| Harvard not listed | from the holdings | from the holdings | from the holdings | Review | Review |
+| Harvard not listed | From the holdings | From the holdings | From the holdings | Review | Review |
 | Anything uncertain | Review where uncertain | Review where uncertain | Review where uncertain | Review (unless sharing is proven) | Review (unless sharing is proven) |
 
-**Yes** needs only proof, so if another holder is listed, the book is shared even if some other holdings could not be read. **No** needs the full holdings; anything uncertain is **Review**, never No.
+**Yes** needs only proof, so if another holder is listed, the book is shared even if some other holdings could not be read. **No** requires the full holdings. Anything uncertain is **Review**.
+
+A WorldCat record that lists **no holders at all** (often a duplicate record that nobody has attached holdings to) counts as having none. It does not make the result Review.
 
 ### Review
 
 Common reasons:
 - Harvard's holding is not confirmed: no Harvard symbol among the holders. Harvard's holding may be missing from WorldCat.
 - No OCLC record lists this ISBN.
-- The holdings could not be fully read: the record has no holdings information, a holding lacks an institution symbol, the record is too large to send, or it is deleted or unreadable.
+- The holdings could not be fully read: a holding lacks an institution symbol, the record is too large to send, or it is deleted or unreadable.
 - The records found do not list this exact ISBN (possibly a related edition).
 - WorldCat returned more than 10 records for this ISBN.
 - The connection failed or the login was rejected. (A failed search is never reported as "no record found"; search again later.)
@@ -135,7 +137,20 @@ All percentages are out of **all book rows processed**.
 - Institutions are told apart by their OCLC symbol, not their name. The result is only as good as the lists of Harvard and NLI symbols. A symbol not on those lists counts as another holder, even if its name looks like Harvard or NLI; the notes flag such names with "Check:".
 - It counts **institutions**, not copies.
 - NLI **not** being reported in WorldCat does not mean NLI lacks the book. Use the NLI search for that.
-- Missing or incomplete holdings **never** produce a unique result.
+- Holdings that could not be read **never** produce a unique result. (A record that lists no holders is not a reading problem: it counts as having none.)
+
+## Collection overlap analysis
+
+After a WorldCat search, the app shows the **Top 5 North American** (US, Canada, and Mexico) and **Top 5 worldwide** institutions holding the most of the same books as Harvard. Harvard's own libraries are left out; NLI, vendors, and other holders are included.
+
+- **Books:** rows with the same ISBN count as one book; rows without a valid ISBN are left out.
+- **Books Shared:** how many of those books the institution holds on a WorldCat record that lists the book's ISBN (once per book; other editions are not counted).
+- **Overlap:** Books Shared ÷ the number of books. Only confirmed holdings count, so books that could not be fully checked may make the figures a little low.
+- Institutions are told apart by OCLC symbol. A holder without one clear country code is "Unknown" and left out of the North American ranking.
+
+**Download overlap report** gives an Excel file with one worksheet listing every institution that holds at least one of the books: Rank, Symbol, Library, Country, State/Province, North America, Books Shared, and % of Harvard Books. To see only North American institutions, filter the **North America** column to **Yes**.
+
+Both come from the records the search already retrieved, so neither sends anything to OCLC.
 
 ## Good to know
 
@@ -166,6 +181,7 @@ All percentages are out of **all book rows processed**.
   - `nli_client.py`: NLI connection and matching rules. It also holds the shared `yaz-client` session and MARC parser.
   - `worldcat_z3950.py`: WorldCat connection, holdings parsing, and classification.
   - `spreadsheet_processor.py`: reading and writing spreadsheets.
+  - `overlap.py`: the collection overlap analysis and its report, built from the WorldCat results (`WorldCatRow.records`).
   - `isbn_utils.py`: ISBN checks.
 - **NLI connection:** Z39.50 at `nli.alma.exlibrisgroup.com:1921/972NNL_INST`, with the public login `z39`/`z39`, driven through `yaz-client`. No API key is needed. If YAZ is not on your `PATH`, set `NLI_YAZ_CLIENT=/path/to/yaz-client`.
 - **Rule for NLI "Yes":** a returned record lists the ISBN in MARC 020 $a and has an 852 $b holdings field.
@@ -174,7 +190,7 @@ All percentages are out of **all book rows processed**.
   - Only records that list the ISBN in their own 020 $a count as matches.
   - Holdings come from the MARC **948** fields: `$a` is the country, `$b` the state or province, `$c` the OCLC symbol, and `$d` the institution name. Symbols are deduplicated, ignoring case. Institutions are identified by `$c` only.
   - Holdings of all matching records (and of all ISBNs in one cell) are pooled. Each symbol is Harvard if it is in `HARVARD_SYMBOLS`, else NLI if it is in `NLI_SYMBOLS` (currently `J9U`), else another library.
-  - "Complete" means everything was read in full: every hit retrieved, every search completed, and every matching record readable. A record's holdings count as not fully read when it has no 948 fields, has a 948 missing `$c`, is 99,000 bytes or more (OCLC caps records at 105,000 bytes), is reported by OCLC as too large, or is deleted or unreadable.
+  - "Complete" means everything was read in full: every hit retrieved, every search completed, and every matching record readable. A record with no 948 fields lists no holders and counts as complete, with zero holders. A record's holdings count as not fully read when it has a 948 missing `$c`, is 99,000 bytes or more (OCLC caps records at 105,000 bytes), is reported by OCLC as too large, or is deleted or unreadable.
   - **WorldCat NLI Match:** Yes if an NLI symbol is listed. No if complete and none is listed (and `NLI_SYMBOLS` is set, or there are no non-Harvard holders). Otherwise Review.
   - **WorldCat Other Holdings (Worldwide):** Yes if another symbol is listed (and `NLI_SYMBOLS` is set). No if complete and none is listed. Otherwise Review.
   - **Qualifying unique:** a Harvard symbol and Other Holdings (Worldwide) = No. **Shared holdings:** a Harvard symbol and Other Holdings (Worldwide) = Yes. **Review:** everything else.

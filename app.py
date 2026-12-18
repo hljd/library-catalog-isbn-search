@@ -11,6 +11,7 @@ from pathlib import Path
 import streamlit as st
 from openpyxl.utils import get_column_letter
 
+import overlap
 import worldcat_z3950 as wc
 from nli_client import NO, REVIEW, YES, NliClient, SearchError, YazNotFoundError, find_yaz_client
 from spreadsheet_processor import (
@@ -60,8 +61,15 @@ def title_case(status):
 
 
 st.set_page_config(page_title="Library Catalog ISBN Search", layout="centered")
-if not hasattr(st, "dialog"):  # e.g. an older Streamlit from Anaconda instead of .venv
-    st.error(f"This app needs Streamlit 1.49 or newer, but Streamlit {st.__version__} is running it. "
+MIN_STREAMLIT = (1, 52)  # st.dialog, and download buttons that build their file only when clicked
+
+
+def _version(text):
+    return tuple(int(part) for part in text.split(".")[:2] if part.isdigit())
+
+
+if _version(st.__version__) < MIN_STREAMLIT:  # e.g. an older Streamlit from Anaconda instead of .venv
+    st.error(f"This app needs Streamlit 1.52 or newer, but Streamlit {st.__version__} is running it. "
              "Start the app with `.venv/bin/streamlit run app.py` (see the README).")
     st.stop()
 st.title("Library Catalog ISBN Search")
@@ -215,6 +223,7 @@ def run_search(worldcat_client=None):
         status_text.info(message)
 
     groups, stopped, preview_columns, worldcat_summary = [], [], {}, None
+    worldcat_overlap = None
     try:
         for step, name in enumerate(catalogs, 1):
             if len(catalogs) > 1:
@@ -237,6 +246,8 @@ def run_search(worldcat_client=None):
                     cache=worldcat_cache, progress=make_progress(to_search), nli_symbols=wc.NLI_SYMBOLS)
                 groups.append(worldcat_group(row_results))
                 worldcat_summary = wc.summary(row_results.values())
+                # Collection overlap: counted from the records already retrieved (no OCLC requests).
+                worldcat_overlap = overlap.analyze(plans, row_results, wc.HARVARD_SYMBOLS)
                 preview_columns["WorldCat"] = {
                     row: dict(zip(WORLDCAT_HEADERS, (r.nli_in_worldcat, r.other_libraries, r.north_american,
                                                      r.notes)))
@@ -265,8 +276,64 @@ def run_search(worldcat_client=None):
     st.session_state["result_signature"] = signature
     st.session_state["completed"] = dict(output=output, counts=counts, preview=preview, stopped=stopped,
                                          elapsed=elapsed, catalogs=catalogs, total=len(plans),
-                                         worldcat_summary=worldcat_summary)
+                                         worldcat_summary=worldcat_summary, overlap=worldcat_overlap)
     return True
+
+
+def overlap_table(container, ranked, result):
+    """One Top 5 ranking as a compact table (or a note if there is none)."""
+    if not ranked:
+        container.caption("No institution in this group reported a holding.")
+        return
+    container.dataframe(
+        [{"Rank": rank, "Institution": inst.name or inst.symbol,
+          "Country": inst.country + (f"-{inst.state}" if inst.state else "") or "Unknown",
+          "Books": inst.books, "Overlap": 100 * result.share(inst)}
+         for rank, inst in enumerate(ranked, 1)],
+        hide_index=True,
+        column_config={
+            "Rank": st.column_config.NumberColumn(width="small"),
+            "Books": st.column_config.NumberColumn(width="small", help="Books Shared"),
+            "Overlap": st.column_config.ProgressColumn(
+                format="%.1f%%", min_value=0, max_value=100, help="% of Harvard books"),
+        })
+
+
+def show_overlap(result):
+    """The Collection Overlap Analysis section and its report download."""
+    st.subheader("Collection Overlap Analysis")
+    if result is None or not result.total_books:
+        st.info("No book in the list has a valid ISBN, so overlap cannot be calculated.")
+        return
+    books = "book" if result.total_books == 1 else "books"
+    if not result.institutions:
+        st.info(f"No institution other than Harvard reported a holding for the {result.total_books} {books} "
+                "on the WorldCat records found, so there is no overlap to show.")
+        return
+    left = f"; {result.rows_without_isbn} rows without a valid ISBN are not included" \
+        if result.rows_without_isbn else ""
+    st.write(f"Institutions that hold the most of the **{result.total_books}** distinct {books} in the list "
+             f"(the denominator for every percentage below; rows with the same ISBN count once{left}).")
+    na_column, world_column = st.columns(2)
+    na_column.markdown("**Top 5 North American institutions**")
+    overlap_table(na_column, result.top(north_america_only=True), result)
+    world_column.markdown("**Top 5 worldwide institutions**")
+    overlap_table(world_column, result.top(), result)
+    unresolved = (f" {result.incomplete_books} of the {result.total_books} {books} could not be fully checked "
+                  "(for example: no matching record, too many records, a failed search, or unreadable "
+                  "holdings), so the real overlap may be higher.") if result.incomplete_books else ""
+    st.caption("Overlap counts each book once per institution (OCLC symbol), across every WorldCat record "
+               "that lists the book's ISBN; other editions are not counted. Percentages are confirmed "
+               f"overlap from the records retrieved.{unresolved} Harvard's own libraries are left out; NLI, "
+               "vendors, and other holders are included. North America is the US, Canada, and Mexico, by "
+               "the country code WorldCat gives for each holder.")
+    # The workbook is built only when the button is clicked, from the counts above (no OCLC requests).
+    st.download_button("Download overlap report", data=lambda: overlap.report_workbook(result),
+                       file_name=f"WorldCat_Overlap_Report_{Path(uploaded.name).stem}.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       key="overlap_report")
+    st.caption("The report lists every institution worldwide that holds at least one of the books. Filter its "
+               "“North America” column to Yes to see only North American institutions.")
 
 
 def close_login():
@@ -394,6 +461,7 @@ if completed:
                    "one physical copy exists. “North American Unique” means the same, counting only "
                    "institutions in the US, Canada, and Mexico (NLI is outside North America). “Review” "
                    "includes books whose Harvard holding is not confirmed.")
+        show_overlap(completed["overlap"])
     st.dataframe(completed["preview"], hide_index=True)
     st.download_button("Download Excel file", data=completed["output"],
                        file_name=f"{FILE_PREFIXES[completed['catalogs']]}_{Path(uploaded.name).stem}.xlsx",
