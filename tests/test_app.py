@@ -105,9 +105,6 @@ def test_login_runs_the_search_and_is_not_kept(app):
                                              "North American Unique", "Shared Holdings in North America",
                                              "Review"]
     assert any("NLI reported in WorldCat:** 0 of 1 book" in m.value for m in app.markdown)
-    captions = " ".join(c.value for c in app.caption)
-    assert ("WorldCat results combine the holdings of every record that lists the book's ISBN; "
-            "other editions of the work are not checked.") in captions
     held = everything_in_session(app) + page_text(app) + repr(completed)
     assert PASSWORD not in held and AUTHORIZATION not in held
 

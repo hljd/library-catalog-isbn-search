@@ -319,14 +319,6 @@ def show_overlap(result):
     overlap_table(na_column, result.top(north_america_only=True), result)
     world_column.markdown("**Top 5 worldwide institutions**")
     overlap_table(world_column, result.top(), result)
-    unresolved = (f" {result.incomplete_books} of the {result.total_books} {books} could not be fully checked "
-                  "(for example: no matching record, too many records, a failed search, or unreadable "
-                  "holdings), so the real overlap may be higher.") if result.incomplete_books else ""
-    st.caption("Overlap counts each book once per institution (OCLC symbol), across every WorldCat record "
-               "that lists the book's ISBN; other editions are not counted. Percentages are confirmed "
-               f"overlap from the records retrieved.{unresolved} Harvard's own libraries are left out; NLI, "
-               "vendors, and other holders are included. North America is the US, Canada, and Mexico, by "
-               "the country code WorldCat gives for each holder.")
     # The workbook is built only when the button is clicked, from the counts above (no OCLC requests).
     st.download_button("Download overlap report", data=lambda: overlap.report_workbook(result),
                        file_name=f"WorldCat_Overlap_Report_{Path(uploaded.name).stem}.xlsx",
@@ -453,14 +445,6 @@ if completed:
         st.write(f"**NLI reported in WorldCat:** {nli_count} of {total} "
                  f"{'book' if total == 1 else 'books'} ({nli_share:.0%}). Counted separately: these books "
                  "are also in the groups above.")
-        st.caption("WorldCat results combine the holdings of every record that lists the book's ISBN; "
-                   "other editions of the work are not checked.")
-        st.caption("“Qualifying Unique” means Harvard's holding is confirmed and no institution other than "
-                   "Harvard and NLI reports a holding on any WorldCat record that lists the book's ISBN. "
-                   "Other editions of the work may be held elsewhere, and one holding does not mean only "
-                   "one physical copy exists. “North American Unique” means the same, counting only "
-                   "institutions in the US, Canada, and Mexico (NLI is outside North America). “Review” "
-                   "includes books whose Harvard holding is not confirmed.")
         show_overlap(completed["overlap"])
     st.dataframe(completed["preview"], hide_index=True)
     st.download_button("Download Excel file", data=completed["output"],
