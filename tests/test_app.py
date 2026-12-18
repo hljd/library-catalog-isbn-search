@@ -6,6 +6,7 @@ login must not survive the search anywhere in the session. WorldCat is played
 by a fake yaz-client (see test_worldcat.FAKE_YAZ).
 """
 import json
+import time
 import stat
 import sys
 
@@ -136,18 +137,20 @@ def test_rejected_login_is_counted_then_paused(app, monkeypatch):
 
 
 def test_login_is_forgotten_before_the_search_runs(app, monkeypatch):
-    """While WorldCat is being searched, the typed login is already gone from
-    the session: checked from inside the search itself."""
+    """While WorldCat is being searched (on the server, apart from the page),
+    the typed login is already gone from the page's session and the
+    workspace: checked from inside the search itself."""
+    import search_jobs
     seen = []
     original = wc.WorldCatClient.search_isbn
 
     def spy(self, isbn):
-        from streamlit.runtime.scriptrunner import get_script_run_ctx
-        state = vars(get_script_run_ctx().session_state)["_state"]
-        seen.append("\n".join(repr(p) for p in (state.filtered_state, state._new_widget_state.states)))
+        running = [w for w in search_jobs._workspaces.values() if w.searching]
+        seen.append(everything_in_session(app) + repr(running) + repr([vars(w.job) for w in running]))
         return original(self, isbn)
     monkeypatch.setattr(wc.WorldCatClient, "search_isbn", spy)
     submit(open_login(app), AUTHORIZATION, PASSWORD)
+    assert not app.exception and app.session_state["completed"]
     assert seen and not any(PASSWORD in text or AUTHORIZATION in text for text in seen)
 
 
@@ -214,14 +217,14 @@ def test_overlap_section_with_no_other_holders(app):
 
 def search_both(app, monkeypatch):
     """Run a Both search, keeping every workbook the page builds."""
-    import spreadsheet_processor
-    built, original = [], spreadsheet_processor.render_groups
+    import search_jobs
+    built, original = [], search_jobs.render_groups
 
     def keep(*args, **kwargs):
         output = original(*args, **kwargs)
         built.append(output[0])
         return output
-    monkeypatch.setattr(spreadsheet_processor, "render_groups", keep)
+    monkeypatch.setattr(search_jobs, "render_groups", keep)
     app.run()
     app.radio[0].set_value("Both").run()
     app.file_uploader[0].upload("books.csv", f"Title,ISBN\nOrigins,{ISBN}\n".encode(), "text/csv").run()
@@ -243,7 +246,7 @@ def test_nli_results_can_be_downloaded_if_worldcat_fails(app, monkeypatch):
     assert "unexpected error" in app.error[0].value
     button = next(b for b in app.get("download_button") if b.label == "Download NLI results")
     assert button.proto.ignore_rerun                       # clicking it does not stop the search
-    assert any("can be downloaded now" in c.value for c in app.caption)
+    assert any("Its results can be downloaded here" in c.value for c in app.caption)
     (nli_file,) = built
     sheet = load_workbook(io.BytesIO(nli_file)).active
     assert [c.value for c in sheet[1]] == list(OUTPUT_HEADERS) + ["Title", "ISBN"]
@@ -255,3 +258,67 @@ def test_early_nli_download_is_removed_when_both_finish(app, monkeypatch):
     assert len(built) == 2                                 # the NLI-only file, then the combined one
     labels = [b.label for b in app.get("download_button")]
     assert "Download NLI results" not in labels and labels[-1] == "Download Excel file"
+
+
+def slow_nli(monkeypatch, seconds):
+    """Make each NLI search take a while, and count them."""
+    from nli_client import NO, NliClient, SearchResult
+    searched = []
+
+    def slow(self, isbn):
+        time.sleep(seconds)
+        searched.append(isbn)
+        return SearchResult(NO)
+    monkeypatch.setattr(NliClient, "search_isbn", slow)
+    return searched
+
+
+def start_nli_search(app, isbns, timeout):
+    app.run()
+    rows = "".join(f"Book,{isbn}\n" for isbn in isbns)
+    app.file_uploader[0].upload("books.csv", f"Title,ISBN\n{rows}".encode(), "text/csv").run()
+    with pytest.raises(RuntimeError, match="timed out"):    # the page stops while the search runs on
+        next(b for b in app.button if b.label == "Search NLI").click().run(timeout=timeout)
+
+
+def test_a_page_rerun_does_not_stop_the_search(app, monkeypatch):
+    """A rerun (what Streamlit does when the browser reconnects) used to stop a long
+    search; now the search goes on, and the rerun page shows its progress again."""
+    import search_jobs
+    searched = slow_nli(monkeypatch, 1.0)
+    start_nli_search(app, [ISBN, "9780306406157"], timeout=0.5)
+    workspace = search_jobs.workspace(app.session_state["workspace"])
+    assert workspace.searching                            # still going after the page stopped
+    app.run()                                             # the "reconnected" page
+    assert not app.exception and not app.error
+    assert app.session_state["completed"]["counts"]["NLI"]
+    assert sorted(searched) == sorted([ISBN, "9780306406157"])  # each ISBN searched once
+    assert [b.label for b in app.get("download_button")] == ["Download Excel file"]
+    assert app.session_state["completed"]["counts"]["NLI"] == {"No": 2}
+
+
+def test_the_search_is_named_in_the_page_address(app, monkeypatch):
+    slow_nli(monkeypatch, 0)
+    app.run()
+    app.file_uploader[0].upload("books.csv", f"Title,ISBN\nBook,{ISBN}\n".encode(), "text/csv").run()
+    next(b for b in app.button if b.label == "Search NLI").click().run()
+    assert app.query_params["run"] == app.session_state["workspace"]  # what a reloaded tab finds it by
+
+
+def test_a_reloaded_tab_finds_its_search_again(app, monkeypatch):
+    """A reload starts a new session; the token in the address leads back to the search."""
+    searched = slow_nli(monkeypatch, 1.0)
+    start_nli_search(app, [ISBN], timeout=0.3)
+    token = app.session_state["workspace"]
+
+    reloaded = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
+    reloaded.query_params["run"] = token
+    reloaded.run()                                        # no file uploaded in the new session
+    assert not reloaded.exception
+    assert reloaded.session_state["workspace"] == token
+    assert reloaded.session_state["completed"]["counts"]["NLI"]
+    assert [b.label for b in reloaded.get("download_button")] == ["Download Excel file"]
+    assert searched == [ISBN]
+
+    other = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()  # another person's tab
+    assert other.session_state["workspace"] != token and "completed" not in other.session_state

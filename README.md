@@ -58,10 +58,10 @@ If the page says the app has gone to sleep, click the button to wake it up and w
 1. **Choose the catalogs** to search: NLI, OCLC WorldCat, or Both.
 2. **Upload** an Excel (`.xlsx`) or `.csv` file.
 3. **Check the selections:** worksheet, header row (the row with column names), and ISBN column. The app usually picks these correctly. It then tells you how many book rows it found.
-4. Click **Search**. For WorldCat (or Both), a login window opens: enter the OCLC cataloging authorization and password, then click **Log in and search**. The search runs inside that window; keep the page open. NLI takes about 1 second per ISBN. WorldCat is slower (roughly 1–2 seconds per ISBN) because it is searched more cautiously.
+4. Click **Search**. For WorldCat (or Both), a login window opens: enter the OCLC cataloging authorization and password, then click **Log in and search**. The window closes and the progress is shown on the page. NLI takes about 1 second per ISBN. WorldCat is slower (roughly 1–2 seconds per ISBN) because it is searched more cautiously.
 5. Review the summary, then click **Download Excel file**. After a WorldCat search you can also click **Download overlap report** (see [Collection overlap analysis](#collection-overlap-analysis)).
 
-If the search is interrupted, click **Search** again. Books already checked are not searched again.
+**Interruptions:** the search runs on the server, so it continues if the connection drops or the page is reloaded. Reopening the page address (ending in `?run=…`) shows its progress or results for up to 6 hours; don't share that address. If a catalog stops responding, the search resumes by itself. **Stop search** stops it; click **Search** again to continue. Books already checked are never searched again. Only an app restart loses the search.
 
 **About the OCLC login:** the app asks for it every time you search WorldCat and never saves it. See [OCLC login and security](#oclc-login-and-security).
 
@@ -178,6 +178,7 @@ Both come from the records the search already retrieved, so neither sends anythi
 
 - **Code:**
   - `app.py`: the interface.
+  - `search_jobs.py`: background searches, automatic resume, and per-tab results kept on the server (found again by the `?run=` token).
   - `nli_client.py`: NLI connection and matching rules. It also holds the shared `yaz-client` session and MARC parser.
   - `worldcat_z3950.py`: WorldCat connection, holdings parsing, and classification.
   - `spreadsheet_processor.py`: reading and writing spreadsheets.
@@ -208,8 +209,8 @@ The app **never stores the OCLC login**. It does not read it from Streamlit secr
 
 - **Each WorldCat search asks for the login** in a pop-up window. Both fields are masked, and browsers are asked not to save them.
 - **The login is checked with OCLC first**, before any searching. A wrong login is reported at once. After 3 rejected logins in one browser session, WorldCat searching pauses (reload the page to try again), so repeated guesses do not get the account locked.
-- **The login is held only during that one search.** It exists only inside the function running the search. The typed values are deleted from Streamlit's server-side session as soon as they are read. `yaz-client` receives them on its standard input (not its command line) and exits when the search ends. The login is never written to session state, logs, files, or the spreadsheet. Python cannot overwrite memory in place, so the values may linger in the server's memory until it is reused.
-- **Results, not logins, are remembered** for the browser session, so a repeated search skips ISBNs already checked.
+- **The login is held only during that one search.** It exists only inside the search's WorldCat connection, which closes when the search ends. The typed values are deleted from Streamlit's server-side session as soon as they are read. `yaz-client` receives them on its standard input (not its command line) and exits when the search ends. The login is never written to session state, logs, files, or the spreadsheet. Python cannot overwrite memory in place, so the values may linger in the server's memory until it is reused.
+- **Results, not logins, are remembered** for up to 6 hours, so a repeated search skips ISBNs already checked. Continuing a stopped WorldCat search needs the login again.
 
 **Limits to know about:**
 - **The connection to OCLC is not encrypted.** OCLC's Z39.50 service on port 210 is a plain connection, and OCLC's documentation does not mention an encrypted option. The login therefore crosses the internet unencrypted each time the app logs in, as with any Z39.50 cataloging client. The connection from your browser to the app is encrypted (HTTPS).
